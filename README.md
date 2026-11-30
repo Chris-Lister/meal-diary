@@ -6,3 +6,40 @@ A small personal web app for one iPhone: a month calendar where you photograph e
 - Static files only, served by GitHub Pages. No server, no accounts, no analytics, no third-party scripts.
 - All meals and photos are stored on the phone (IndexedDB). Use Backup → Export to keep a copy.
 - The app never sends anything itself; the person using it chooses where to share.
+
+## How it works
+
+Open `https://chris-lister.github.io/meal-diary/` in Safari, then **Share → Add to Home Screen**. Tap a day to add a meal, photo, score and comment. Use **Send to Paola** to choose dates and share a picture or text. The app opens your share sheet; you choose the recipient and send it yourself. Pictures contain up to ten selected meals each.
+
+The app is plain HTML, CSS and JavaScript, with no build step or external dependencies at runtime. All paths are relative so it works under `/meal-diary/`. A service worker caches the app shell after the first successful visit for offline use. It refreshes same-origin resources from the network, with a three-second timeout and a cached fallback.
+
+## Where data lives
+
+Meals and compressed JPEG photos live only in Safari's IndexedDB on this phone (`meal-diary`, version 1). Nothing is uploaded. The app asks Safari to preserve storage after the first meal, but Safari may still clear data, and clearing website data removes the diary. **Backup → Export backup** saves a JSON copy, including photos, through the share sheet or as a download. The diary reminds you after 14 days without a backup.
+
+Imports validate every meal and image before making any changes. They merge by meal ID, replacing an existing meal only when the imported version is newer. Supported image data in backups is JPEG, PNG or WebP, under 8 MiB per image; imports normalise photos to bounded JPEGs. A backup import is limited to 200 MiB and 10,000 meals. Deleting meals affects this phone only, not exported files.
+
+When file sharing is unavailable, pictures and backups download instead. Text sharing falls back to the clipboard (or selectable text if clipboard access is unavailable). A cancelled share does not count as a backup. Browser download completion cannot be verified: move the file somewhere safe before relying on it. Multiple summary images may require allowing multiple downloads in browsers without file sharing.
+
+## How to test
+
+Dependencies are already installed in this worktree. No build is needed. Start a local server:
+
+```sh
+python3 -m http.server 8765 --bind 127.0.0.1
+```
+
+Open `http://127.0.0.1:8765/`. Stop your own manual server before running tests; Playwright starts its own server on the same port. If another project owns port 8765, leave it running and use the override shown below.
+
+On this Mac, heavy commands must use the shared queue:
+
+```sh
+~/bin/heavy-run -- npx --no-install playwright test
+~/bin/heavy-run -- node scripts/make-icons.mjs
+# Only when another project already owns port 8765:
+MEALS_TEST_PORT=8766 ~/bin/heavy-run -- npx --no-install playwright test
+```
+
+Tests use the installed WebKit browser only, iPhone 13 and iPhone SE, two workers and no retries. Each app test uses a fresh persistent profile in ignored test output: this Mac's WebKit 2388 cannot store IndexedDB Blobs in temporary contexts. The screenshot helper suppresses Playwright's empty inline style injection; the app's CSP remains enforced and every violation fails the test. They check local-only requests, CSP, the meal lifecycle, sharing, backups, offline use, dates and responsive layout. Fixture JPEGs are generated locally at test time. Owner screenshots in both light and dark mode are saved to `test-output/screens/`; the first summary image is `test-output/summary-1.jpg`. Full-page review captures move the action bar to the end of the document so it does not cover content; the extra month viewport captures show its actual fixed position. Generated test output is ignored by git.
+
+WebKit emulation cannot exercise the real iPhone camera, native share sheet or Home Screen installation. Those need a final check on the phone. HEIC decoding depends on the phone's Safari support. Keep a backup before clearing Safari data or changing devices.

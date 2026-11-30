@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; style-src 'self'; script-src 'self'; connect-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Paola's meals">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="theme-color" content="#faf7f2" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#211e1b" media="(prefers-color-scheme: dark)">
+  <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="./styles.css">
+  <title>Paola's meals</title>
+  <script type="module" src="./app.js"></script>
+</head>
+<body>
+  <div id="app" aria-live="polite"></div>
+  <div id="toast" role="status" class="toast" hidden></div>
+  <dialog id="confirm-sheet" aria-labelledby="confirm-title">
+    <div class="sheet-handle"></div>
+    <h2 id="confirm-title"></h2>
+    <p id="confirm-message"></p>
+    <button id="confirm-yes" class="button danger"></button>
+    <button id="confirm-no" class="button secondary">Cancel</button>
+  </dialog>
+  <noscript>This diary needs JavaScript to save meals on your phone.</noscript>
+</body>
+</html>

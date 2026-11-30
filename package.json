@@ -1,0 +1,15 @@
+{
+  "name": "meal-diary",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Personal meal diary home-screen web app (static files, data stays on the phone)",
+  "scripts": {
+    "serve": "python3 -m http.server 8765 --bind 127.0.0.1",
+    "test": "playwright test",
+    "icons": "node scripts/make-icons.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.0"
+  },
+  "type": "module"
+}
