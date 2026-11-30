@@ -417,7 +417,7 @@ test('local dates stay local on both sides of UTC', async ({ browser }) => {
     const context = await browser.newContext({ timezoneId });
     try {
       const page = await context.newPage();
-      await page.goto(origin);
+      await page.goto(baseURL);
       const value = await page.evaluate(async () => {
         const { localDate } = await import('./dates.js');
         return localDate(new Date('2026-11-30T18:00:00.000Z'));
