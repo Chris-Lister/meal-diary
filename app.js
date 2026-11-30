@@ -86,6 +86,8 @@ function route(path, replace = false) {
 }
 async function back(fallback = '/') {
   if (document.querySelector('#confirm-sheet').open) return;
+  // A save in progress finishes its own navigation; Back must not race it.
+  if (editorGuard?.busy()) return;
   // Browser and in-app Back share the same pending navigation and sheet.
   if (history.state?.diaryDepth > 0) history.back();
   else if (await mayLeaveEditor()) { editorGuard = null; route(fallback, true); }
