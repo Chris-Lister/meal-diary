@@ -10,7 +10,7 @@ const baseURL = liveURL || `${origin}/`;
 const test = base.extend({
   context: async ({}, use, testInfo) => {
     const { defaultBrowserType, ...device } = devices[testInfo.project.name];
-    const context = await webkit.launchPersistentContext(testInfo.outputPath('profile'), { ...device, baseURL, locale: 'en-GB', headless: true });
+    const context = await webkit.launchPersistentContext(testInfo.outputPath('profile'), { ...device, ...(testInfo.project.name === 'iPhone 13' && testInfo.title.startsWith('owner screenshots') ? { viewport: { width: 390, height: 844 } } : {}), baseURL, locale: 'en-GB', timezoneId: testInfo.title.includes('east of UTC') ? 'Pacific/Kiritimati' : testInfo.title.includes('west of UTC') ? 'America/Los_Angeles' : 'Europe/London', headless: true });
     try { await use(context); }
     finally {
       await context.close();
@@ -28,21 +28,30 @@ async function appScreenshot(page, options) {
   // document, so it does not obscure a row halfway down the composite image.
   const restore = await page.evaluateHandle(fullPage => {
     document.activeElement?.blur();
+    // Invalidate WebKit's paint cache using the existing external stylesheet.
+    // This replaces the screenshotter's CSP-blocked inline "body {}" toggle.
+    const sheet = document.querySelector('link[rel="stylesheet"]');
+    sheet.disabled = true; void document.body.offsetHeight;
+    sheet.disabled = false; void document.body.offsetHeight;
     const dock = document.querySelector('.dock');
     const bodyPosition = document.body.style.position;
     const dockPosition = dock?.style.position;
     if (fullPage) { document.body.style.position = 'relative'; if (dock) dock.style.position = 'absolute'; }
     return () => { document.body.style.position = bodyPosition; if (dock) dock.style.position = dockPosition; };
   }, options.fullPage);
-  try { await page.screenshot({ ...options, caret: 'initial' }); }
+  // Give WebKit's fixed-position compositor time to catch up after resizing or
+  // temporarily moving the bar for a full-page capture.
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.waitForTimeout(150);
+  try { await page.screenshot({ ...options, scale: 'css', caret: 'initial' }); }
   finally { await restore.evaluate(fn => fn()); await restore.dispose(); delegate.shouldToggleStyleSheetToSyncAnimations = original; }
 }
 const problems = new WeakMap();
 test.beforeEach(async ({ page, context }) => {
   const errors = [];
   problems.set(page, errors);
-  page.on('pageerror', error => errors.push(error.message));
-  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  page.on('pageerror', error => errors.push(error.stack || error.message));
+  page.on('console', message => { if (message.type() === 'error') errors.push({ message: message.text(), location: message.location() }); });
   context.on('request', request => {
     const url = new URL(request.url());
     if (url.origin !== origin) errors.push(`External request: ${request.url()}`);
@@ -80,17 +89,17 @@ test.afterEach(async ({ page }) => {
 });
 async function start(page) { await page.goto('./'); await expect(page.locator('.calendar-grid .day-cell')).toHaveCount(42); }
 async function today(page) { return page.evaluate(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; }); }
-async function fixture(browser, label, colour = '#d58a39') {
+async function fixture(context, label, colour = '#d58a39') {
   await mkdir('test-output', { recursive: true });
-  const page = await browser.newPage({ viewport: { width: 600, height: 420 }, deviceScaleFactor: 1, isMobile: false, hasTouch: false });
+  const page = await context.newPage();
+  await page.setViewportSize({ width: 600, height: 420 });
   await page.setContent('<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0"><canvas width="600" height="420"></canvas></body></html>');
   await page.evaluate(colour => {
     const c = document.querySelector('canvas').getContext('2d');
-    c.fillStyle = '#c7b39a'; c.fillRect(0, 0, 600, 420);
-    c.fillStyle = '#ffffff20'; for (let y = 0; y < 420; y += 20) c.fillRect(0, y, 600, 1);
-    c.shadowColor = '#4d382d55'; c.shadowBlur = 20; c.shadowOffsetY = 12;
-    c.fillStyle = '#faf3e6'; c.beginPath(); c.ellipse(300, 215, 230, 183, 0, 0, Math.PI * 2); c.fill();
-    c.shadowBlur = 0; c.shadowOffsetY = 0; c.strokeStyle = '#dfd1bc'; c.lineWidth = 2; c.beginPath(); c.ellipse(300, 215, 194, 153, 0, 0, Math.PI * 2); c.stroke();
+    c.fillStyle = '#D1D1D6'; c.fillRect(0, 0, 600, 420);
+    c.shadowColor = '#00000020'; c.shadowBlur = 20; c.shadowOffsetY = 12;
+    c.fillStyle = '#FFFFFF'; c.beginPath(); c.ellipse(300, 215, 230, 183, 0, 0, Math.PI * 2); c.fill();
+    c.shadowBlur = 0; c.shadowOffsetY = 0; c.strokeStyle = '#D1D1D6'; c.lineWidth = 2; c.beginPath(); c.ellipse(300, 215, 194, 153, 0, 0, Math.PI * 2); c.stroke();
     c.fillStyle = colour; c.beginPath(); c.ellipse(265, 221, 132, 109, -.2, 0, Math.PI * 2); c.fill();
     for (let i = 0; i < 45; i++) {
       const x = 183 + (i * 73 % 170), y = 150 + (i * 31 % 130);
@@ -105,7 +114,7 @@ async function fixture(browser, label, colour = '#d58a39') {
     c.fillStyle = '#ffffff70'; c.fillRect(42, 70, 4, 280); c.fillRect(548, 70, 6, 280);
   }, colour);
   const path = `test-output/fixture-${label}.jpg`;
-  await page.screenshot({ path, type: 'jpeg', quality: 90 });
+  await page.screenshot({ path, type: 'jpeg', quality: 90, scale: 'css' });
   await page.close(); return path;
 }
 async function addMeal(page, { date, name, score, comment = '', slot = 'Dinner', photo }) {
@@ -158,8 +167,37 @@ test('month loads locally, Monday first, with local today marked', async ({ page
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
-test('main flow: photo meals, count, edit, delete, history and reload', async ({ page, browser }, testInfo) => {
-  const photo = await fixture(browser, `flow-${testInfo.project.name}`);
+test('native palette replaces the old page colours in light and dark mode', async ({ page }) => {
+  const css = await readFile(new URL('../styles.css', import.meta.url), 'utf8');
+  expect(css).not.toMatch(/#faf7f2|#f3ece3|#efe7dc|#c2552e|#a64324|#b84f36|terracotta|cream|beige/i);
+  await start(page);
+  for (const [scheme, background, surface, accent, text, emptyStar] of [
+    ['light', 'rgb(242, 242, 247)', 'rgb(255, 255, 255)', 'rgb(0, 95, 204)', 'rgb(0, 0, 0)', 'rgb(118, 118, 123)'],
+    ['dark', 'rgb(0, 0, 0)', 'rgb(28, 28, 30)', 'rgb(0, 104, 217)', 'rgb(255, 255, 255)', 'rgb(152, 152, 159)'],
+  ]) {
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+    await page.goto('./#/');
+    await expect(page.locator('body')).toHaveCSS('background-color', background);
+    expect(['rgb(250, 247, 242)', 'rgb(243, 236, 227)', 'rgb(239, 231, 220)']).not.toContain(await page.locator('body').evaluate(el => getComputedStyle(el).backgroundColor));
+    await expect(page.locator('body')).toHaveCSS('color', text);
+    await expect(page.locator('.calendar-card')).toHaveCSS('background-color', surface);
+    await expect(page.locator('.is-today .day-number')).toHaveCSS('background-color', accent);
+    await expect(page.locator('h1')).toHaveCSS('font-size', '34px');
+    await expect(page.locator('.eyebrow, .plate-mark')).toHaveCount(0);
+    await page.getByRole('button', { name: "Add today's meal", exact: true }).click();
+    await expect(page.locator('.score-button').first()).toHaveCSS('color', emptyStar);
+    await page.getByRole('button', { name: '3 stars', exact: true }).click();
+    await expect(page.locator('.score-button.selected').first()).toHaveCSS('color', scheme === 'light' ? 'rgb(156, 87, 0)' : 'rgb(255, 179, 64)');
+    await expect(page.locator('.primary')).toHaveCSS('background-color', accent);
+    await expect(page.locator('.primary')).toHaveCSS('color', 'rgb(255, 255, 255)');
+    await page.getByRole('button', { name: '‹ Back', exact: true }).click();
+    await page.getByRole('button', { name: 'Discard', exact: true }).click();
+    await expect(page.locator('.calendar-grid')).toBeVisible();
+  }
+});
+
+test('main flow: photo meals, count, edit, delete, history and reload', async ({ page, context }, testInfo) => {
+  const photo = await fixture(context, `flow-${testInfo.project.name}`);
   await start(page); const date = await today(page);
   await page.locator(`[data-date="${date}"]`).click();
   await page.getByRole('button', { name: /Add a meal/ }).click();
@@ -196,8 +234,8 @@ test('main flow: photo meals, count, edit, delete, history and reload', async ({
   await expect(page.getByRole('img', { name: 'Chicken curry', exact: true })).toBeVisible();
 });
 
-test('shares JPEG pictures and grouped text; cancelled sharing is silent', async ({ page, browser }, testInfo) => {
-  const photo = await fixture(browser, `share-${testInfo.project.name}`);
+test('shares JPEG pictures and grouped text; cancelled sharing is silent', async ({ page, context }, testInfo) => {
+  const photo = await fixture(context, `share-${testInfo.project.name}`);
   await start(page); const date = await today(page);
   await addMeal(page, { date, name: 'Chicken curry', score: 5, photo, comment: 'Loved it, more please' });
   await addMeal(page, { date, name: 'Fish pie', score: 2, slot: 'Lunch', comment: 'A bit dry' });
@@ -231,8 +269,8 @@ test('shares JPEG pictures and grouped text; cancelled sharing is silent', async
   await expect(page.getByText('Choose a start date on or before the end date.')).toBeVisible();
 });
 
-test('backup round trip restores photos and merges by updatedAt', async ({ page, browser }, testInfo) => {
-  const photo = await fixture(browser, `backup-${testInfo.project.name}`);
+test('backup round trip restores photos and merges by updatedAt', async ({ page, context }, testInfo) => {
+  const photo = await fixture(context, `backup-${testInfo.project.name}`);
   await start(page); const date = await today(page);
   await addMeal(page, { date, name: 'Chicken curry', score: 5, photo });
   const backup = await exported(page);
@@ -292,7 +330,7 @@ test('offline reload works after the app shell is installed', async ({ page, con
   await context.setOffline(true);
   await page.reload();
   await expect(page.locator('.calendar-grid .day-cell')).toHaveCount(42);
-  await page.getByRole('button', { name: /Add meal for today/ }).click();
+  await page.getByRole('button', { name: /Add today's meal/ }).click();
   await page.getByLabel('Dish name').fill('Offline supper');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Edit Offline supper' })).toBeVisible();
@@ -309,45 +347,58 @@ test('Monday weeks and month edges use local dates, including DST and Sunday', a
 });
 
 for (const scheme of ['light', 'dark']) {
-  test(`owner screenshots in ${scheme} mode`, async ({ page, browser }, testInfo) => {
-    test.skip(testInfo.project.name !== 'iPhone 13', 'Owner screenshots use iPhone 13');
+  test(`owner screenshots in ${scheme} mode`, async ({ page, context }, testInfo) => {
+    const screenDir = `test-output/screens/${testInfo.project.name.replaceAll(' ', '-')}`;
+    await mkdir(screenDir, { recursive: true });
     await mkdir('test-output/screens', { recursive: true });
     await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
     const photos = [];
-    for (const [i, colour] of ['#b58b50', '#8f984e', '#ef9d86', '#bb7943', '#b84f36', '#77944f', '#734737', '#d8ad59'].entries()) photos.push(await fixture(browser, `screens-${scheme}-${i}`, colour));
+    for (const [i, colour] of ['#b58b50', '#8f984e', '#ef9d86', '#bb7943', '#b84f36', '#77944f', '#734737', '#d8ad59'].entries()) photos.push(await fixture(context, `screens-${scheme}-${i}`, colour));
     await start(page); const date = await today(page);
     const { firstDay, data } = await seed(page, photos, date);
     expect(data.meals.every(meal => meal.date >= addDays(date, -6) && meal.date <= date)).toBe(true);
     expect(new Set(data.meals.map(meal => meal.date)).size).toBe(7);
+    // Reload between views to reset WebKit's full-page screenshot compositor.
+    const fillForCapture = (selector, value) => page.locator(selector).evaluate((el, value) => { el.value = value; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }, value);
     const capture = async name => {
+      await page.evaluate(() => { document.activeElement?.blur(); window.scrollTo(0, 0); });
       await page.locator('#toast').evaluate(element => { element.hidden = true; });
-      await appScreenshot(page, { path: `test-output/screens/${name}-${scheme}.png`, fullPage: true });
-      await appScreenshot(page, { path: `test-output/screens/${name}-viewport-${scheme}.png`, fullPage: false });
+      await appScreenshot(page, { path: `${screenDir}/${name}-viewport-${scheme}.png`, fullPage: false });
+      await appScreenshot(page, { path: `${screenDir}/${name}-${scheme}.png`, fullPage: true });
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'No horizontal overflow').toBe(true);
     };
-    await page.goto('./#/'); await expect(page.locator('.cell-photo').first()).toBeVisible(); await capture('01-month');
-    await appScreenshot(page, { path: `test-output/screens/01-month-viewport-${scheme}.png`, fullPage: false });
-    await page.goto(`./#/day/${firstDay}`); await expect(page.locator('.meal-photo').first()).toBeVisible(); await capture('02-day');
-    await page.goto(`./#/meal/new/${date}`);
+    await page.goto('./#/'); await page.reload(); await expect(page.locator('.cell-photo').first()).toBeVisible(); await capture('01-month');
+    await page.goto(`./#/day/${firstDay}`); await page.reload(); await expect(page.locator('.meal-photo').first()).toBeVisible(); await capture('02-day');
+    await page.goto(`./#/meal/new/${date}`); await page.reload();
     await page.locator('#take-photo').setInputFiles(photos[0]); await expect(page.getByAltText('Meal photo preview')).toBeVisible();
-    await page.getByRole('button', { name: 'Dinner', exact: true }).click();
-    await page.getByLabel('Dish name').fill("Shepherd's pie"); await page.getByRole('button', { name: '5 stars', exact: true }).click();
-    await page.getByLabel('Comment').fill('Nice crispy top.');
+    await page.getByRole('button', { name: 'Dinner', exact: true }).evaluate(el => el.click());
+    await fillForCapture('#meal-name', "Shepherd's pie"); await page.getByRole('button', { name: '5 stars', exact: true }).evaluate(el => el.click());
+    await fillForCapture('#meal-comment', 'Nice crispy top.');
+    await page.evaluate(() => window.scrollTo(0, 0));
     await capture('03-add-meal');
-    await page.goto('./#/send');
-    await page.getByRole('button', { name: 'Choose dates', exact: true }).click();
-    await page.getByLabel('From', { exact: true }).fill(firstDay);
-    await page.getByLabel('To', { exact: true }).fill(date);
+    await page.getByRole('button', { name: '‹ Back', exact: true }).click();
+    await page.getByRole('button', { name: 'Discard', exact: true }).click();
+    await expect(page.locator('#meal-form')).toHaveCount(0);
+    await page.goto('./#/send'); await page.reload();
+    await page.getByRole('button', { name: 'Choose dates', exact: true }).evaluate(el => el.click());
+    await fillForCapture('#from-date', firstDay);
+    await fillForCapture('#to-date', date);
     await expect(page.locator('.share-row')).toHaveCount(8);
-    await page.getByLabel('Note for Paola').fill('Meals from the last seven days.');
+    await fillForCapture('#paola-note', 'Meals from the last seven days.');
     await expect(page.getByRole('button', { name: 'Share as picture', exact: true })).toBeEnabled(); await capture('04-send');
     await page.getByRole('button', { name: 'Share as picture', exact: true }).click();
     await expect.poll(() => page.evaluate(() => window.__shares.length)).toBe(1);
     const summary = await page.evaluate(() => window.__shares[0].files[0]);
     expect(summary.width).toBe(1080);
-    await writeFile(`test-output/screens/05-summary-${scheme}.jpg`, Buffer.from(summary.base64, 'base64'));
+    await writeFile(`${screenDir}/05-summary-${scheme}.jpg`, Buffer.from(summary.base64, 'base64'));
     if (scheme === 'light') await writeFile('test-output/summary-1.jpg', Buffer.from(summary.base64, 'base64'));
-    await page.goto('./#/backup'); await expect(page.getByRole('button', { name: 'Export backup', exact: true })).toBeEnabled(); await capture('06-backup');
+    await page.goto('./#/backup');
+    // Hash navigation returns before backup preparation finishes. Reloading
+    // during its FileReader work makes WebKit report a blob access-control error
+    // from the departing document. Wait for preparation before resetting paint.
+    await expect(page.getByRole('button', { name: 'Export backup', exact: true })).toBeEnabled();
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Export backup', exact: true })).toBeEnabled(); await capture('06-backup');
   });
 }
 
@@ -372,16 +423,16 @@ test('relative URLs work under a hosting sub-path, including offline', async ({ 
   await context.setOffline(false);
 });
 
-test('photo object URLs are released on view changes', async ({ page, browser }, testInfo) => {
+test('photo object URLs are released on view changes', async ({ page, context }, testInfo) => {
   await page.addInitScript(() => {
     window.__liveURLs = new Set();
     const create = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
     URL.createObjectURL = blob => { const url = create(blob); window.__liveURLs.add(url); return url; };
     URL.revokeObjectURL = url => { window.__liveURLs.delete(url); revoke(url); };
   });
-  const photo = await fixture(browser, `urls-${testInfo.project.name}`);
+  const photo = await fixture(context, `urls-${testInfo.project.name}`);
   await start(page); const date = await today(page);
-  await page.getByRole('button', { name: /Add meal for today/ }).click();
+  await page.getByRole('button', { name: /Add today's meal/ }).click();
   await page.locator('#take-photo').setInputFiles(photo);
   await expect(page.getByAltText('Meal photo preview')).toBeVisible();
   await page.getByLabel('Dish name').fill('Photo memory');
@@ -412,20 +463,16 @@ test('large summaries split at ten meals and backup cancellation preserves Never
   await expect(page.locator('.backup-stats')).toContainText('Never');
 });
 
-test('local dates stay local on both sides of UTC', async ({ browser }) => {
-  for (const [timezoneId, expected] of [['Pacific/Kiritimati', '2026-12-01'], ['America/Los_Angeles', '2026-11-30']]) {
-    const context = await browser.newContext({ timezoneId });
-    try {
-      const page = await context.newPage();
-      await page.goto(origin);
-      const value = await page.evaluate(async () => {
-        const { localDate } = await import('./dates.js');
-        return localDate(new Date('2026-11-30T18:00:00.000Z'));
-      });
-      expect(value).toBe(expected);
-    } finally { await context.close(); }
-  }
-});
+for (const [side, expected] of [['east', '2026-12-01'], ['west', '2026-11-30']]) {
+  test(`local dates stay local ${side} of UTC`, async ({ page }) => {
+    await start(page);
+    const value = await page.evaluate(async () => {
+      const { localDate } = await import('./dates.js');
+      return localDate(new Date('2026-11-30T18:00:00.000Z'));
+    });
+    expect(value).toBe(expected);
+  });
+}
 
 test('file downloads and clipboard work when sharing is unavailable', async ({ page }) => {
   await page.addInitScript(() => {
@@ -478,12 +525,13 @@ test('today advances at midnight and returning to the calendar preserves an open
   await start(page);
   await expect(page.locator('[aria-current="date"]')).toHaveAttribute('data-date', '2026-11-30');
   await page.clock.setFixedTime(new Date(2026, 11, 1, 0, 1));
-  await page.getByRole('button', { name: /Add meal for today/ }).click();
+  await page.getByRole('button', { name: /Add today's meal/ }).click();
   await expect(page.getByLabel('Date', { exact: true })).toHaveValue('2026-12-01');
   await page.getByLabel('Dish name').fill('Unfinished supper');
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await expect(page.getByLabel('Dish name')).toHaveValue('Unfinished supper');
   await page.getByRole('button', { name: '‹ Back', exact: true }).click();
+  await page.getByRole('button', { name: 'Discard', exact: true }).click();
   await expect(page.locator('.calendar-grid')).toBeVisible();
   await page.clock.setFixedTime(new Date(2027, 0, 1, 0, 1));
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
@@ -636,4 +684,315 @@ test('backup byte limit splits before sixty MiB even below 120 meals', async ({ 
   expect(result).toHaveLength(2);
   expect(result.every(part => part.size <= 60 * 1024 * 1024 && part.count <= 120)).toBe(true);
   expect(result.reduce((sum, part) => sum + part.count, 0)).toBe(46);
+});
+
+test('draft Back, browser Back and hash links keep edits until Discard', async ({ page, context }, testInfo) => {
+  const photo = await fixture(context, `draft-${testInfo.project.name}`);
+  await start(page); const date = await today(page);
+  const back = page.getByRole('button', { name: '‹ Back', exact: true });
+  await page.getByRole('button', { name: "Add today's meal", exact: true }).click();
+  await back.click(); await expect(page.locator('.calendar-grid')).toBeVisible();
+  await page.getByRole('button', { name: "Add today's meal", exact: true }).click();
+  await page.getByLabel('Dish name').fill('Keep this draft');
+  await page.locator('#choose-photo').setInputFiles(photo);
+  await expect(page.getByAltText('Meal photo preview')).toBeVisible();
+  const editorURL = page.url();
+  for (const navigate of [() => back.click(), () => page.goBack(), () => page.evaluate(() => { location.hash = '#/backup'; })]) {
+    await navigate();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Discard this meal?' })).toBeVisible();
+    await page.getByRole('button', { name: 'Keep editing', exact: true }).click();
+    await expect(page).toHaveURL(editorURL);
+    await expect(page.getByLabel('Dish name')).toHaveValue('Keep this draft');
+    await expect(page.getByAltText('Meal photo preview')).toBeVisible();
+  }
+  await page.goBack();
+  await page.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(page.locator('.calendar-grid')).toBeVisible();
+  expect(await page.evaluate(async () => (await (await import('./db.js')).allMeals()).length)).toBe(0);
+  await addMeal(page, { date, name: 'Saved supper', score: 3 });
+  await page.getByRole('button', { name: 'Edit Saved supper' }).click();
+  await back.click(); await expect(page.locator('.meal-list')).toBeVisible();
+  await page.getByRole('button', { name: 'Edit Saved supper' }).click();
+  await page.getByLabel('Comment').fill('Unsaved edit');
+  await page.evaluate(() => { location.hash = '#/backup'; });
+  await page.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Backup', exact: true })).toBeVisible();
+  expect(await page.evaluate(async () => (await (await import('./db.js')).allMeals())[0].comment)).toBe('');
+});
+
+for (const { label, backs, keep, inApp = false } of [
+  { label: 'one browser Back + Keep editing', backs: 1, keep: true },
+  { label: 'two browser Backs + Keep editing', backs: 2, keep: true },
+  { label: 'two browser Backs + Discard', backs: 2, keep: false },
+  { label: 'in-app Back + Keep editing', backs: 0, keep: true, inApp: true },
+  { label: 'in-app Back + Discard', backs: 0, keep: false, inApp: true },
+  { label: 'in-app Back then browser Back + Discard', backs: 1, keep: false, inApp: true },
+]) {
+  test(`discard sheet: ${label}`, async ({ page }) => {
+    await start(page);
+    const calendarURL = page.url();
+    await page.getByRole('button', { name: "Add today's meal", exact: true }).click();
+    await page.getByLabel('Dish name').fill('Unsaved supper');
+    const editorURL = page.url();
+    if (inApp) await page.getByRole('button', { name: '‹ Back', exact: true }).click();
+    for (let i = 0; i < backs; i++) {
+      await page.goBack();
+      await expect(page.getByRole('dialog')).toBeVisible();
+      await expect(page).toHaveURL(editorURL);
+    }
+    await expect(page.getByRole('heading', { name: 'Discard this meal?' })).toBeVisible();
+    await page.getByRole('button', { name: keep ? 'Keep editing' : 'Discard', exact: true }).click();
+    await expect(page.getByRole('dialog')).not.toBeVisible();
+    await expect(page).toHaveURL(keep ? editorURL : calendarURL);
+    if (keep) {
+      await expect(page.getByLabel('Dish name')).toHaveValue('Unsaved supper');
+      // A subsequent Back still targets the calendar after keeping the draft.
+      await page.goBack();
+      await page.getByRole('button', { name: 'Discard', exact: true }).click();
+      await expect(page).toHaveURL(calendarURL);
+    }
+    await expect(page.locator('.calendar-grid')).toBeVisible();
+    expect(await page.evaluate(async () => (await (await import('./db.js')).allMeals()).length)).toBe(0);
+  });
+}
+
+test('repeated Back discards to the day that opened the editor', async ({ page }) => {
+  await start(page);
+  const calendarURL = page.url();
+  await page.locator(`[data-date="${await today(page)}"]`).click();
+  const dayURL = page.url();
+  await page.getByRole('button', { name: '+  Add a meal', exact: true }).click();
+  await page.getByLabel('Dish name').fill('Unsaved supper');
+  const editorURL = page.url();
+  for (let i = 0; i < 2; i++) {
+    await page.goBack();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(page).toHaveURL(editorURL);
+  }
+  await page.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(page).toHaveURL(dayURL);
+  await expect(page.getByRole('heading', { name: 'No meals yet' })).toBeVisible();
+  await page.getByRole('button', { name: '‹ Back', exact: true }).click();
+  await expect(page).toHaveURL(calendarURL);
+  await expect(page.locator('.calendar-grid')).toBeVisible();
+});
+
+test('discard uses the first destination even if a later traversal heads elsewhere', async ({ page }) => {
+  await start(page);
+  await page.getByRole('button', { name: "Add today's meal", exact: true }).click();
+  await page.getByLabel('Dish name').fill('Unsaved supper');
+  const editorURL = page.url();
+  await page.evaluate(() => { location.hash = '#/backup'; });
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page).toHaveURL(editorURL);
+  await page.goBack();
+  await expect(page).toHaveURL(editorURL);
+  await page.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(page).toHaveURL(/#\/backup$/);
+  await expect(page.getByRole('heading', { name: 'Backup', exact: true })).toBeVisible();
+});
+
+test('rapid Save touch taps store once and stay on the day', async ({ page }) => {
+  await start(page); const date = await today(page);
+  for (const delay of [35, 80, 150, 250]) {
+    await page.goto(`./#/day/${date}`);
+    await page.getByRole('button', { name: '+  Add a meal', exact: true }).click();
+    await page.getByLabel('Dish name').fill(`Rapid ${delay}`);
+    const save = page.getByRole('button', { name: 'Save', exact: true });
+    const box = await save.boundingBox();
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await page.waitForTimeout(delay);
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(page).toHaveURL(new RegExp(`#/day/${date}$`));
+    await expect(page.getByRole('button', { name: `Edit Rapid ${delay}`, exact: true })).toHaveCount(1);
+    expect(await page.evaluate(async name => (await (await import('./db.js')).allMeals()).filter(m => m.name === name).length, `Rapid ${delay}`)).toBe(1);
+  }
+});
+
+test('all share and export actions share one pending guard, including retry and clipboard', async ({ page }) => {
+  await start(page); await seedRows(page, 1, await today(page));
+  await page.goto('./#/send');
+  await page.evaluate(() => {
+    window.__calls = 0;
+    Object.defineProperty(navigator, 'share', { configurable: true, value: () => { window.__calls++; return new Promise(resolve => { window.__releaseShare = resolve; }); } });
+  });
+  for (const kind of ['text', 'picture']) {
+    const control = page.getByRole('button', { name: `Share as ${kind}`, exact: true });
+    await expect(control).toBeEnabled();
+    await control.evaluate(el => { el.click(); el.click(); });
+    await expect(page.getByRole('button', { name: 'Share as text', exact: true })).toBeDisabled();
+    await expect(page.getByRole('button', { name: 'Share as picture', exact: true })).toBeDisabled();
+    expect(await page.evaluate(() => window.__calls)).toBe(kind === 'text' ? 1 : 2);
+    await page.evaluate(() => window.__releaseShare());
+    await expect(control).toBeEnabled();
+  }
+  await page.goto('./#/backup');
+  const exportButton = page.getByRole('button', { name: 'Export backup', exact: true });
+  await expect(exportButton).toBeEnabled();
+  await exportButton.evaluate(el => { el.click(); el.click(); });
+  expect(await page.evaluate(() => window.__calls)).toBe(3);
+  await expect(exportButton).toBeDisabled();
+  await page.evaluate(() => window.__releaseShare());
+  await expect(exportButton).toBeEnabled();
+  await page.goto('./#/send');
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'share', { configurable: true, value: async () => { throw new DOMException('Retry', 'NotAllowedError'); } });
+  });
+  await page.getByRole('button', { name: 'Share as text', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Tap to share', exact: true })).toBeVisible();
+  await page.evaluate(() => { Object.defineProperty(navigator, 'share', { configurable: true, value: () => { window.__calls++; return new Promise(resolve => { window.__releaseShare = resolve; }); } }); });
+  await page.getByRole('button', { name: 'Tap to share', exact: true }).evaluate(el => { el.click(); el.click(); });
+  await expect(page.getByRole('button', { name: 'Share as text', exact: true })).toBeDisabled();
+  expect(await page.evaluate(() => window.__calls)).toBe(4);
+  await page.evaluate(() => window.__releaseShare());
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'share', { configurable: true, value: undefined });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: () => { window.__calls++; return new Promise(resolve => { window.__releaseShare = resolve; }); } } });
+  });
+  const text = page.getByRole('button', { name: 'Share as text', exact: true });
+  await expect(text).toBeEnabled(); await text.evaluate(el => { el.click(); el.click(); });
+  expect(await page.evaluate(() => window.__calls)).toBe(5);
+  await page.evaluate(() => window.__releaseShare());
+  await expect(text).toBeEnabled();
+});
+
+test('empty meals are blocked, each content type enables Save, and subtitle follows date', async ({ page, context }, testInfo) => {
+  const photo = await fixture(context, `validation-${testInfo.project.name}`);
+  await start(page);
+  await page.getByRole('button', { name: "Add today's meal", exact: true }).click();
+  const save = page.getByRole('button', { name: 'Save', exact: true });
+  await expect(save).toBeDisabled(); await expect(page.getByText('Add a photo, a name or a score')).toBeVisible();
+  await page.getByLabel('Dish name').fill('   '); await expect(save).toBeDisabled();
+  await page.locator('#meal-form').evaluate(form => form.requestSubmit());
+  expect(await page.evaluate(async () => (await (await import('./db.js')).allMeals()).length)).toBe(0);
+  for (const field of ['Dish name', 'Comment']) {
+    await page.getByLabel(field, { exact: true }).fill('Something'); await expect(save).toBeEnabled();
+    await page.getByLabel(field, { exact: true }).fill(''); await expect(save).toBeDisabled();
+  }
+  await page.getByRole('button', { name: '1 star', exact: true }).click(); await expect(save).toBeEnabled();
+  await page.getByRole('button', { name: '1 star', exact: true }).click(); await expect(save).toBeDisabled();
+  await page.locator('#choose-photo').setInputFiles(photo); await expect(save).toBeEnabled();
+  await page.getByRole('button', { name: 'Remove', exact: true }).click(); await expect(save).toBeDisabled();
+  await page.getByLabel('Comment').fill('Comment alone is enough');
+  await page.getByLabel('Date', { exact: true }).fill('2026-12-10');
+  await expect(page.locator('.page-header p')).toHaveText('Thu 10 Dec');
+  await page.getByLabel('Date', { exact: true }).fill(''); await expect(save).toBeDisabled();
+  await expect(page.locator('.page-header p')).toHaveText('Choose date');
+  await page.getByLabel('Date', { exact: true }).fill('2026-12-10'); await save.click();
+  await expect(page).toHaveURL(/#\/day\/2026-12-10$/);
+});
+
+test('calendar uses a later photo below the number and keeps all six rows above actions', async ({ page, context }, testInfo) => {
+  const photo = await fixture(context, `calendar-${testInfo.project.name}`);
+  await page.clock.setFixedTime(new Date(2026, 10, 30, 12));
+  await start(page);
+  await addMeal(page, { date: '2026-11-28', name: 'Breakfast without photo', slot: 'Breakfast', score: 2 });
+  await addMeal(page, { date: '2026-11-28', name: 'Dinner with photo', photo, score: 4 });
+  await page.goto('./#/');
+  const cell = page.locator('[data-date="2026-11-28"]');
+  await expect(cell.locator('img')).toBeVisible();
+  await expect(cell.locator('.meal-count')).toHaveText('2');
+  const number = await cell.locator('.day-number').boundingBox(), thumb = await cell.locator('img').boundingBox();
+  expect(thumb.y).toBeGreaterThanOrEqual(number.y + number.height);
+  expect(thumb.width).toBe(34);
+  await expect(cell.locator('.day-number')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(page.locator('.month-top').getByRole('button', { name: 'Backup', exact: true })).toBeVisible();
+  await expect(page.locator('.dock').getByRole('button', { name: "Add today's meal", exact: true })).toBeVisible();
+  await expect(page.locator('.dock').getByRole('button', { name: 'Send to Paola', exact: true })).toBeVisible();
+  const dimensions = [testInfo.project.name === 'iPhone SE' ? { width: 320, height: 568 } : { width: 390, height: 664 }];
+  if (testInfo.project.name === 'iPhone 13') dimensions.push({ width: 390, height: 844 });
+  for (const size of dimensions) {
+    await page.setViewportSize(size);
+    const layout = await page.evaluate(() => {
+      const dock = document.querySelector('.dock').getBoundingClientRect();
+      return { dockTop: dock.top, rows: [...document.querySelectorAll('.day-cell')].map(el => { const r = el.getBoundingClientRect(); return { bottom: r.bottom, hit: el.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)) }; }), hintBottom: document.querySelector('.calendar-hint').getBoundingClientRect().bottom };
+    });
+    for (const row of layout.rows) { expect(row.bottom).toBeLessThanOrEqual(layout.dockTop); expect(row.hit).toBe(true); }
+    expect(layout.hintBottom).toBeLessThanOrEqual(layout.dockTop);
+  }
+  // A fully photographed six-week month fits the tall iPhone 13 viewport.
+  // On shorter screens, its own scroll area keeps every date clear of the bar.
+  await page.evaluate(async () => {
+    const { allMeals, mergeMeals } = await import('./db.js');
+    const sample = (await allMeals()).find(meal => meal.photo);
+    await mergeMeals([...document.querySelectorAll('.day-cell')].map(cell => ({ ...sample, id: crypto.randomUUID(), date: cell.dataset.date })));
+  });
+  await page.reload();
+  const last = page.locator('.day-cell').last();
+  await last.scrollIntoViewIfNeeded();
+  const lastBox = await last.boundingBox(), bar = await page.locator('.dock').boundingBox();
+  expect(lastBox.y + lastBox.height).toBeLessThanOrEqual(bar.y);
+  await expect(last).toBeInViewport();
+  if (testInfo.project.name === 'iPhone 13') {
+    expect(await page.locator('.calendar-grid').evaluate(el => el.scrollHeight <= el.clientHeight)).toBe(true);
+    await expect(page.locator('.day-cell').first()).toBeInViewport();
+  }
+});
+
+test('picture permits three name lines and ten comment lines before ellipsis; text stays whole', async ({ page }) => {
+  await start(page);
+  const result = await page.evaluate(async () => {
+    const { summaryImages, summaryText } = await import('./share.js');
+    const captures = [], original = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y) { captures.push({ text, x, y }); return original.call(this, text, x, y); };
+    const meal = { date: '2026-11-30', name: 'Name one\nName two\nName three', comment: Array.from({ length: 10 }, (_, i) => `Comment ${i + 1}`).join('\n'), slot: 'dinner', stars: 0 };
+    try {
+      await summaryImages([meal], meal.date, meal.date, '');
+      const exact = captures.splice(0);
+      meal.name += '\nName four'; meal.comment += '\nComment eleven';
+      await summaryImages([meal], meal.date, meal.date, '');
+      return { exact, overflow: captures, text: summaryText([meal], meal.date, meal.date, '') };
+    } finally { CanvasRenderingContext2D.prototype.fillText = original; }
+  });
+  expect(result.exact.filter(v => v.text.startsWith('Name')).map(v => v.text)).toEqual(['Name one', 'Name two', 'Name three']);
+  expect(result.exact.filter(v => v.text.startsWith('Comment'))).toHaveLength(10);
+  expect(result.exact.some(v => v.text.endsWith('…'))).toBe(false);
+  expect(result.overflow.filter(v => v.text.startsWith('Name')).at(-1).text).toBe('Name three…');
+  expect(result.overflow.filter(v => v.text.startsWith('Comment')).at(-1).text).toBe('Comment 10…');
+  expect(result.text).toContain('Name four'); expect(result.text).toContain('Comment eleven');
+});
+
+test('enabled text meets AA contrast and fixed bars are opaque in both themes', async ({ page }) => {
+  await start(page); const date = await today(page);
+  await seedRows(page, 2, date);
+  for (const scheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+    for (const route of ['/', `/day/${date}`, `/meal/new/${date}`, '/send', '/backup']) {
+      await page.goto(`./#${route}`);
+      await expect(page.locator('h1')).toBeVisible();
+      if (route === '/send') await expect(page.getByRole('button', { name: 'Share as picture', exact: true })).toBeEnabled();
+      if (route === '/backup') await expect(page.getByRole('button', { name: 'Export backup', exact: true })).toBeEnabled();
+      if (route.includes('/meal/new/')) {
+        await page.getByRole('button', { name: '3 stars', exact: true }).click();
+        await page.getByLabel('Dish name').fill('Contrast check');
+      }
+      const failures = await page.evaluate(() => {
+        const rgba = value => (value.match(/[\d.]+/g) || []).map(Number);
+        const luminance = color => color.slice(0, 3).map(v => v / 255).map(v => v <= .04045 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4).reduce((sum, v, i) => sum + v * [.2126, .7152, .0722][i], 0);
+        const blend = (top, bottom) => top.slice(0, 3).map((v, i) => v * (top[3] ?? 1) + bottom[i] * (1 - (top[3] ?? 1)));
+        const background = el => { const bg = rgba(getComputedStyle(el).backgroundColor); return blend(bg, el.parentElement ? background(el.parentElement) : [255, 255, 255]); };
+        const failures = [];
+        for (const el of document.querySelectorAll('#app *')) {
+          if (!el.getClientRects().length || el.closest(':disabled') || el.closest('[aria-hidden="true"]') || ![...el.childNodes].some(n => n.nodeType === Node.TEXT_NODE && n.textContent.trim())) continue;
+          const style = getComputedStyle(el), bg = background(el), fg = blend(rgba(style.color), bg);
+          const l = [luminance(bg), luminance(fg)].sort((a, b) => b - a), ratio = (l[0] + .05) / (l[1] + .05);
+          const large = parseFloat(style.fontSize) >= 24 || (parseFloat(style.fontSize) >= 18.66 && Number(style.fontWeight) >= 700);
+          if (ratio < (large ? 3 : 4.5)) failures.push({ text: el.textContent.slice(0, 60), ratio, fg: style.color, bg });
+        }
+        return failures;
+      });
+      expect(failures, `${scheme} ${route}`).toEqual([]);
+      if (await page.locator('.dock').count()) {
+        expect(await page.locator('.dock').evaluate(el => getComputedStyle(el).backgroundColor)).toMatch(/^rgb\(/);
+        const gap = await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('#app')).paddingBottom) - document.querySelector('.dock').getBoundingClientRect().height);
+        expect(gap).toBeGreaterThanOrEqual(19);
+      }
+      if (route.includes('/meal/new/')) {
+        await page.getByRole('button', { name: '‹ Back', exact: true }).click();
+        await page.getByRole('button', { name: 'Discard', exact: true }).click();
+        await expect(page.locator('#meal-form')).toHaveCount(0);
+      }
+    }
+  }
 });

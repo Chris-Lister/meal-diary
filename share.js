@@ -1,5 +1,6 @@
 import { shortDate, rangeLabel, mealName, capitalise, starText, sortMeals } from './dates.js';
 import { imageFromBlob, canvasBlob, downloadFile } from './images.js';
+const font = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Arial, sans-serif';
 export const groups = [
   { name: 'Good', test: meal => meal.stars >= 4 },
   { name: 'OK', test: meal => meal.stars === 3 },
@@ -46,56 +47,53 @@ export async function summaryImages(meals, from, to, note) {
     const batch = ordered.slice(start, start + 10);
     const canvas = document.createElement('canvas'); canvas.width = 1080;
     let ctx = canvas.getContext('2d');
-    ctx.font = '32px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.font = `32px ${font}`;
     const noteLines = note.trim() ? wrapped(ctx, note.trim(), 936).length : 0;
-    ctx.font = 'bold 43px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.font = `bold 43px ${font}`;
     const titleLines = wrapped(ctx, `Meals, ${rangeLabel(from, to)}`, 952, 2).length;
-    const headerHeight = 99 + titleLines * 53 + 22 + (noteLines ? noteLines * 42 + 22 : 0);
+    const headerHeight = 48 + titleLines * 53 + 22 + (noteLines ? noteLines * 42 + 22 : 0);
     const rowHeights = new Map(batch.map(meal => {
-      ctx.font = 'bold 34px -apple-system, BlinkMacSystemFont, sans-serif';
-      const nameLines = wrapped(ctx, mealName(meal), 682, 2).length;
-      ctx.font = '28px -apple-system, BlinkMacSystemFont, sans-serif';
-      const commentLines = wrapped(ctx, meal.comment, 682, 5).length;
+      ctx.font = `bold 34px ${font}`;
+      const nameLines = wrapped(ctx, mealName(meal), 682, 3).length;
+      ctx.font = `28px ${font}`;
+      const commentLines = wrapped(ctx, meal.comment, 682, 10).length;
       return [meal, Math.max(268, 64 + nameLines * 40 + 48 + commentLines * 31 + 24)];
     }));
     canvas.height = headerHeight + [...rowHeights.values()].reduce((sum, height) => sum + height + 20, 0) + grouped(batch).length * 78 + 80;
     ctx = canvas.getContext('2d'); ctx.textBaseline = 'top';
-    ctx.fillStyle = '#faf7f2'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = '#a64324'; ctx.font = '600 27px -apple-system, BlinkMacSystemFont, sans-serif';
-    ctx.fillText("PAOLA’S MEALS", 64, 48);
-    ctx.fillStyle = '#2e2924'; ctx.font = 'bold 43px -apple-system, BlinkMacSystemFont, sans-serif';
-    let y = lines(ctx, `Meals, ${rangeLabel(from, to)}`, 64, 99, 952, 53, 2) + 22;
-    if (note.trim()) { ctx.font = '32px -apple-system, BlinkMacSystemFont, sans-serif'; y = lines(ctx, note.trim(), 64, y, 936, 42) + 22; }
+    ctx.fillStyle = '#FFFFFF'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#000000'; ctx.font = `bold 43px ${font}`;
+    let y = lines(ctx, `Meals, ${rangeLabel(from, to)}`, 64, 48, 952, 53, 2) + 22;
+    if (note.trim()) { ctx.fillStyle = '#6C6C70'; ctx.font = `32px ${font}`; y = lines(ctx, note.trim(), 64, y, 936, 42) + 22; }
     for (const group of grouped(batch)) {
-      ctx.fillStyle = '#a64324'; ctx.font = 'bold 32px -apple-system, BlinkMacSystemFont, sans-serif';
-      ctx.fillText(group.name, 64, y + 16); y += 78;
+      ctx.fillStyle = '#000000'; ctx.font = `bold 32px ${font}`;
+      ctx.fillText(group.name, 64, y + 16);
+      ctx.fillStyle = '#D1D1D6'; ctx.fillRect(64, y + 63, 952, 1); y += 78;
       for (const meal of group.meals) {
         const rowHeight = rowHeights.get(meal);
-        ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.roundRect(48, y, 984, rowHeight, 22); ctx.fill();
-        ctx.save(); ctx.beginPath(); ctx.roundRect(72, y + 24, 220, 220, 16); ctx.clip();
-        ctx.fillStyle = '#eee5d9'; ctx.fillRect(72, y + 24, 220, 220);
+        ctx.save(); ctx.beginPath(); ctx.roundRect(72, y + 24, 220, 220, 12); ctx.clip();
+        ctx.fillStyle = '#F2F2F7'; ctx.fillRect(72, y + 24, 220, 220);
         if (meal.thumb || meal.photo) {
           const image = await imageFromBlob(meal.thumb || meal.photo);
           const edge = Math.min(image.naturalWidth, image.naturalHeight);
           ctx.drawImage(image, (image.naturalWidth - edge) / 2, (image.naturalHeight - edge) / 2, edge, edge, 72, y + 24, 220, 220);
-        } else {
-          ctx.strokeStyle = '#c9b69f'; ctx.lineWidth = 7; ctx.beginPath(); ctx.arc(182, y + 134, 67, 0, Math.PI * 2); ctx.stroke();
         }
         ctx.restore();
-        ctx.fillStyle = '#70665e'; ctx.font = '27px -apple-system, BlinkMacSystemFont, sans-serif';
+        ctx.fillStyle = '#6C6C70'; ctx.font = `27px ${font}`;
         ctx.fillText(`${shortDate(meal.date)} · ${capitalise(meal.slot)}`, 320, y + 24);
-        ctx.fillStyle = '#2e2924'; ctx.font = 'bold 34px -apple-system, BlinkMacSystemFont, sans-serif';
-        const nameY = lines(ctx, mealName(meal), 320, y + 64, 682, 40, 2);
-        ctx.font = '34px -apple-system, BlinkMacSystemFont, sans-serif';
+        ctx.fillStyle = '#000000'; ctx.font = `bold 34px ${font}`;
+        const nameY = lines(ctx, mealName(meal), 320, y + 64, 682, 40, 3);
+        ctx.font = `34px ${font}`;
         if (meal.stars) {
-          for (let star = 0; star < 5; star++) { ctx.fillStyle = star < meal.stars ? '#a97608' : '#a69d93'; ctx.fillText(star < meal.stars ? '★' : '☆', 320 + star * 40, nameY + 3); }
-        } else { ctx.fillStyle = '#70665e'; ctx.font = '26px -apple-system, BlinkMacSystemFont, sans-serif'; ctx.fillText('Not scored', 320, nameY + 8); }
-        ctx.fillStyle = '#504840'; ctx.font = '28px -apple-system, BlinkMacSystemFont, sans-serif';
-        lines(ctx, meal.comment, 320, nameY + 48, 682, 31, 5);
+          for (let star = 0; star < 5; star++) { ctx.fillStyle = star < meal.stars ? '#9C5700' : '#76767B'; ctx.fillText(star < meal.stars ? '★' : '☆', 320 + star * 40, nameY + 3); }
+        } else { ctx.fillStyle = '#6C6C70'; ctx.font = `26px ${font}`; ctx.fillText('Not scored', 320, nameY + 8); }
+        ctx.fillStyle = '#6C6C70'; ctx.font = `28px ${font}`;
+        lines(ctx, meal.comment, 320, nameY + 48, 682, 31, 10);
+        ctx.fillStyle = '#D1D1D6'; ctx.fillRect(64, y + rowHeight + 9, 952, 1);
         y += rowHeight + 20;
       }
     }
-    ctx.fillStyle = '#70665e'; ctx.font = '24px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillStyle = '#6C6C70'; ctx.font = `24px ${font}`;
     if (ordered.length > 10) ctx.fillText(`Picture ${Math.floor(start / 10) + 1} of ${Math.ceil(ordered.length / 10)}`, 64, canvas.height - 52);
     files.push(new File([await canvasBlob(canvas, 0.85)], `meals-${from}-${Math.floor(start / 10) + 1}.jpg`, { type: 'image/jpeg' }));
     canvas.width = canvas.height = 0;

@@ -1,4 +1,4 @@
-import { localDate, parseDate, validDate, addDays, weekRange, monthRange, shortDate, monthLabel, rangeLabel, slots, capitalise, scoreLabels, starText, mealName, sortMeals } from './dates.js';
+import { localDate, parseDate, validDate, addDays, weekRange, monthRange, shortDate, monthLabel, rangeLabel, slots, capitalise, scoreLabels, mealName, sortMeals } from './dates.js';
 import { allMeals, saveMeal, deleteMeal, getMeta, setMeta, deleteAll, mergeMeals } from './db.js';
 import { processPhoto } from './images.js';
 import { makeBackup, readBackup } from './backup.js';
@@ -10,6 +10,57 @@ let viewId = 0;
 let urls = new Set();
 let toastTimer;
 let calendarDate;
+let editorGuard, renderedPath, renderedState, restoringHistory, checkingHistory;
+let suppressAddUntil = 0, sharing = false;
+const shareControls = new Set();
+async function mayLeaveEditor() {
+  if (!editorGuard) return true;
+  if (editorGuard.busy()) return false;
+  if (!editorGuard.dirty()) return true;
+  const discard = await confirmSheet('Discard this meal?', 'Your changes have not been saved.', 'Discard', 'Keep editing');
+  if (discard) editorGuard = null;
+  return discard;
+}
+async function historyChanged() {
+  const path = location.hash.slice(1) || '/';
+  if (restoringHistory) {
+    if (path === renderedPath) { restoringHistory(); restoringHistory = null; }
+    // popstate and hashchange can both announce the traversal being restored.
+    // The sheet opens only after that restoration finishes.
+    return;
+  }
+  if (checkingHistory) {
+    if (path !== renderedPath || history.state?.diaryDepth !== renderedState.diaryDepth) {
+      // A sheet is already deciding the first navigation. Pin the draft again
+      // immediately, without opening another sheet or changing that destination.
+      checkingHistory.pinnedPath = path;
+      if (history.state?.diaryDepth == null) history.replaceState({ diaryDepth: renderedState.diaryDepth + 1, previousPath: renderedPath }, '');
+      renderedState = { diaryDepth: history.state.diaryDepth + 1, previousPath: path };
+      history.pushState(renderedState, '', `#${renderedPath}`);
+    }
+    return;
+  }
+  if (path === renderedPath) return;
+  if (editorGuard && (editorGuard.dirty() || editorGuard.busy())) {
+    const navigation = checkingHistory = { path };
+    // Hash links create an unnumbered forward entry; our routes carry their depth.
+    const delta = history.state?.diaryDepth != null ? history.state.diaryDepth - renderedState.diaryDepth : 1;
+    await new Promise(resolve => { restoringHistory = resolve; history.go(-(delta || 1)); });
+    const leave = await mayLeaveEditor();
+    checkingHistory = null;
+    if (leave) {
+      editorGuard = null;
+      if (!navigation.pinnedPath) history.go(delta || 1);
+      // Re-pushing leaves exactly one entry above the most recent traversal.
+      // Only go Back if that entry is the originally requested destination.
+      else if (navigation.pinnedPath === navigation.path) history.back();
+      else route(navigation.path, true);
+    }
+    return;
+  }
+  if (history.state?.diaryDepth == null) history.replaceState({ diaryDepth: (renderedState?.diaryDepth || 0) + 1, previousPath: renderedPath }, '');
+  render();
+}
 function h(tag, props = {}, ...children) {
   const element = document.createElement(tag);
   for (const [key, value] of Object.entries(props)) {
@@ -26,12 +77,20 @@ function h(tag, props = {}, ...children) {
 function button(label, action, className = 'button secondary', attrs = {}) {
   return h('button', { type: 'button', class: className, onclick: action, ...attrs }, label);
 }
+function starDisplay(stars) {
+  return stars ? [h('span', { class: 'star-filled' }, '★'.repeat(stars)), h('span', { class: 'star-empty' }, '☆'.repeat(5 - stars))] : 'Not scored';
+}
 function route(path, replace = false) {
   history[replace ? 'replaceState' : 'pushState']({ diaryDepth: (history.state?.diaryDepth || 0) + (replace ? 0 : 1), previousPath: replace ? history.state?.previousPath : location.hash.slice(1) || '/' }, '', `#${path}`);
   render();
 }
-function back(fallback = '/') {
-  if (history.state?.diaryDepth > 0) history.back(); else route(fallback, true);
+async function back(fallback = '/') {
+  if (document.querySelector('#confirm-sheet').open) return;
+  // A save in progress finishes its own navigation; Back must not race it.
+  if (editorGuard?.busy()) return;
+  // Browser and in-app Back share the same pending navigation and sheet.
+  if (history.state?.diaryDepth > 0) history.back();
+  else if (await mayLeaveEditor()) { editorGuard = null; route(fallback, true); }
 }
 function returnToDay(date) {
   if (history.state?.previousPath === `/day/${date}`) history.back();
@@ -42,6 +101,13 @@ function toast(message) {
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { node.hidden = true; }, 4200);
 }
 async function shareWithRetry(share, complete = () => {}) {
+  if (sharing) return;
+  sharing = true;
+  for (const update of shareControls) update();
+  try { await attemptShare(share, complete); }
+  finally { sharing = false; for (const update of shareControls) update(); }
+}
+async function attemptShare(share, complete) {
   const bar = document.querySelector('#share-retry');
   bar.hidden = true;
   let result;
@@ -73,19 +139,20 @@ function header(title, fallback = '/', subtitle) {
   return h('header', { class: 'page-header' }, button('‹ Back', () => back(fallback), 'back'), h('h1', {}, title), subtitle ? h('p', { class: 'muted' }, subtitle) : null);
 }
 function dock(...children) { return h('div', { class: 'dock' }, h('div', { class: 'dock-inner' }, children)); }
-function empty(title, text) { return h('div', { class: 'empty' }, h('div', { class: 'plate-mark', 'aria-hidden': 'true' }, '★'), h('h2', {}, title), h('p', { class: 'muted' }, text)); }
+function empty(title, text) { return h('div', { class: 'empty' }, h('h2', {}, title), h('p', { class: 'muted' }, text)); }
 function field(label, control, hint) { return h('div', { class: 'field' }, h('label', { for: control.dataset.controlId || control.id }, label), control, hint ? h('p', { class: 'hint' }, hint) : null); }
 function dateControl(input) {
   const display = h('span', { class: 'date-display', 'aria-hidden': 'true' });
   const update = () => { display.textContent = validDate(input.value) ? shortDate(input.value) : 'Choose date'; };
-  input.addEventListener('input', update); update();
+  input.addEventListener('input', update); input.addEventListener('change', update); update();
   return h('div', { class: 'date-control', 'data-control-id': input.id }, display, h('span', { class: 'date-change', 'aria-hidden': 'true' }, '›'), input);
 }
-function confirmSheet(title, message, yes) {
+function confirmSheet(title, message, yes, no = 'Cancel') {
   const dialog = document.querySelector('#confirm-sheet');
   document.querySelector('#confirm-title').textContent = title;
   document.querySelector('#confirm-message').textContent = message;
   document.querySelector('#confirm-yes').textContent = yes;
+  document.querySelector('#confirm-no').textContent = no;
   return new Promise(resolve => {
     const finish = answer => { dialog.close(); cleanup(); resolve(answer); };
     const accept = () => finish(true), decline = () => finish(false);
@@ -107,8 +174,14 @@ function moveMonth(count) {
 function calendar(meals, lastBackup) {
   const today = localDate();
   calendarDate = today;
-  const top = h('header', { class: 'month-header' }, h('div', { class: 'month-top' }, h('p', { class: 'eyebrow' }, "PAOLA’S MEALS"), button('Today', () => { month = monthRange()[0]; render(); }, 'today-button')),
-    h('div', { class: 'month-heading' }, h('h1', {}, monthLabel(month)), h('div', { class: 'month-arrows' }, button('‹', () => moveMonth(-1), 'icon-button', { 'aria-label': 'Previous month' }), button('›', () => moveMonth(1), 'icon-button', { 'aria-label': 'Next month' }))));
+  const top = h('header', { class: 'month-header' },
+    h('div', { class: 'month-top' },
+      button('Backup', () => route('/backup'), 'text-button'),
+      h('div', { class: 'month-arrows' },
+        button('‹', () => moveMonth(-1), 'icon-button', { 'aria-label': 'Previous month' }),
+        button('Today', () => { month = monthRange()[0]; render(); }, 'today-button'),
+        button('›', () => moveMonth(1), 'icon-button', { 'aria-label': 'Next month' }))),
+    h('h1', {}, monthLabel(month)));
   const grid = h('div', { class: 'calendar-grid', 'aria-label': monthLabel(month) });
   const start = weekRange(month)[0];
   const byDate = new Map();
@@ -117,12 +190,12 @@ function calendar(meals, lastBackup) {
     const date = addDays(start, i), rows = byDate.get(date) || [];
     const scored = rows.filter(meal => meal.stars > 0);
     const average = scored.length ? (scored.reduce((sum, meal) => sum + meal.stars, 0) / scored.length).toFixed(1).replace('.0', '') : null;
-    const image = rows[0]?.thumb;
+    const withPhoto = rows.find(meal => meal.thumb || meal.photo);
+    const image = withPhoto?.thumb || withPhoto?.photo;
     const cell = button('', () => route(`/day/${date}`), `day-cell${date.slice(0, 7) !== month.slice(0, 7) ? ' outside' : ''}${date === today ? ' is-today' : ''}${image ? ' has-photo' : ''}`, { 'data-date': date, 'aria-label': `${shortDate(date)}${date === today ? ', today' : ''}, ${rows.length} ${rows.length === 1 ? 'meal' : 'meals'}`, ...(date === today ? { 'aria-current': 'date' } : {}) });
-    if (image) cell.append(photo(image, '', 'cell-photo'));
     cell.append(h('span', { class: 'day-number' }, parseDate(date).getDate()));
-    if (rows.length > 1) cell.append(h('span', { class: 'meal-count' }, rows.length));
-    if (rows.length) cell.append(h('span', { class: 'cell-score', 'aria-hidden': 'true' }, average ? `★ ${average}` : '•'));
+    if (image || rows.length > 1) cell.append(h('span', { class: 'cell-thumbnail' }, image ? photo(image, '', 'cell-photo') : null, rows.length > 1 ? h('span', { class: 'meal-count' }, rows.length) : null));
+    if (rows.length) cell.append(h('span', { class: 'cell-score', 'aria-hidden': 'true' }, average ? [h('span', { class: 'star-filled' }, '★'), ` ${average}`] : '•'));
     grid.append(cell);
   }
   let touch;
@@ -133,9 +206,8 @@ function calendar(meals, lastBackup) {
     if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.5) moveMonth(dx < 0 ? 1 : -1);
     touch = null;
   }, { passive: true });
-  const section = h('section', { class: 'month-view' }, top, h('div', { class: 'weekdays' }, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => h('span', {}, day))), grid,
-    h('p', { class: 'calendar-hint' }, 'Tap a day to add a meal'),
-    button('+  Add meal for today', () => route(`/meal/new/${localDate()}`), 'button add-today'));
+  const section = h('section', { class: 'month-view' }, top, h('div', { class: 'calendar-card' }, h('div', { class: 'weekdays' }, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => h('span', {}, day))), grid),
+    h('p', { class: 'calendar-hint' }, 'Tap a day to add a meal'));
   let reminderHiddenUntil = 0;
   try { reminderHiddenUntil = Number(localStorage.getItem('backup-reminder-hidden-until')) || 0; } catch { /* Optional preference. */ }
   if (meals.length >= 5 && (!lastBackup || Date.now() - Date.parse(lastBackup) >= 14 * 86400000) && Date.now() >= reminderHiddenUntil) {
@@ -152,7 +224,7 @@ function calendar(meals, lastBackup) {
     const tip = h('aside', { class: 'home-tip' }, h('p', {}, 'Add this to your Home Screen: tap Share, then Add to Home Screen.'));
     tip.append(button('×', () => { tip.remove(); try { localStorage.setItem('home-tip-dismissed', 'yes'); } catch { /* Optional preference. */ } }, 'icon-button', { 'aria-label': 'Dismiss Home Screen tip' })); section.append(tip);
   }
-  section.append(dock(button('Send to Paola', () => route('/send'), 'button primary'), button('Backup', () => route('/backup'), 'button secondary')));
+  section.append(dock(button([h('span', { 'aria-hidden': 'true' }, '+'), "Add today's meal"], () => route(`/meal/new/${localDate()}`), 'button primary'), button('Send to Paola', () => route('/send'), 'button secondary')));
   return section;
 }
 function dayView(date, meals) {
@@ -163,10 +235,12 @@ function dayView(date, meals) {
   else section.append(h('div', { class: 'meal-list' }, rows.map(meal => {
     const card = button('', () => route(`/meal/${meal.id}`), 'meal-card', { 'aria-label': `Edit ${mealName(meal)}` });
     if (meal.photo) card.append(photo(meal.photo, mealName(meal), 'meal-photo'));
-    card.append(h('span', { class: 'meal-body' }, h('span', { class: 'eyebrow' }, capitalise(meal.slot)), h('span', { class: 'dish-name' }, mealName(meal)), h('span', { class: meal.stars ? 'stars' : 'muted small', 'aria-label': meal.stars ? `${meal.stars} out of 5 stars` : 'Not scored' }, starText(meal.stars)), meal.comment ? h('span', { class: 'comment' }, meal.comment) : null));
+    card.append(h('span', { class: 'meal-body' }, h('span', { class: 'meal-slot' }, capitalise(meal.slot)), h('span', { class: 'dish-name' }, mealName(meal)), h('span', { class: meal.stars ? 'stars' : 'muted small', 'aria-label': meal.stars ? `${meal.stars} out of 5 stars` : 'Not scored' }, starDisplay(meal.stars)), meal.comment ? h('span', { class: 'comment' }, meal.comment) : null));
     return card;
   })));
-  section.append(dock(button('+  Add a meal', () => route(`/meal/new/${date}`), 'button primary')));
+  const add = button('+  Add a meal', () => { if (performance.now() >= suppressAddUntil) route(`/meal/new/${date}`); }, 'button primary', { disabled: performance.now() < suppressAddUntil });
+  if (add.disabled) setTimeout(() => { add.disabled = false; }, Math.max(0, suppressAddUntil - performance.now()));
+  section.append(dock(add));
   return section;
 }
 function mealEditor(date, existing, meals, currentView) {
@@ -186,8 +260,8 @@ function mealEditor(date, existing, meals, currentView) {
     photoArea.replaceChildren();
     if (selectedPhoto) {
       previewURL = objectURL(selectedPhoto);
-      photoArea.append(h('img', { src: previewURL, alt: 'Meal photo preview', class: 'photo-preview' }), h('div', { class: 'photo-actions' }, button('Change', () => picker.click(), 'button secondary', { disabled: processing }), button('Remove', () => { photoRequest++; selectedPhoto = thumb = null; showPhoto(); }, 'button secondary', { disabled: processing })));
-    } else photoArea.append(h('div', { class: 'photo-placeholder' }, h('div', { class: 'plate-mark', 'aria-hidden': 'true' }, '★'), h('p', {}, 'Start with a photo'), h('span', { class: 'hint' }, 'Or just tell us what was on the plate')));
+      photoArea.append(h('img', { src: previewURL, alt: 'Meal photo preview', class: 'photo-preview' }), h('div', { class: 'photo-actions' }, button('Change', () => picker.click(), 'button secondary', { disabled: processing }), button('Remove', () => { photoRequest++; selectedPhoto = thumb = null; showPhoto(); updateSave(); }, 'button secondary danger-text', { disabled: processing })));
+    } else photoArea.append(h('div', { class: 'photo-placeholder' }, h('p', {}, 'Start with a photo'), h('span', { class: 'hint' }, 'Or just tell us what was on the plate')));
     if (!selectedPhoto) photoArea.append(h('div', { class: 'photo-actions' }, button('Take photo', () => camera.click(), 'button secondary', { disabled: processing }), button('Choose photo', () => picker.click(), 'button secondary', { disabled: processing })));
     if (processing) photoArea.append(h('p', { class: 'photo-status', role: 'status' }, 'Saving photo…'));
   }
@@ -200,7 +274,7 @@ function mealEditor(date, existing, meals, currentView) {
       selectedPhoto = result.photo; thumb = result.thumb;
     } finally {
       input.value = '';
-      if (viewId === currentView && request === photoRequest) { processing = false; save.disabled = false; showPhoto(); }
+      if (viewId === currentView && request === photoRequest) { processing = false; updateSave(); showPhoto(); }
     }
   }
   showPhoto(); form.append(camera, picker, photoArea);
@@ -220,28 +294,45 @@ function mealEditor(date, existing, meals, currentView) {
     for (const child of scoreButtons.children) { const value = Number(child.dataset.score); child.textContent = value <= stars ? '★' : '☆'; child.classList.toggle('selected', value <= stars); child.setAttribute('aria-pressed', String(value === stars)); }
     scoreHint.textContent = scoreLabels[stars];
   }
-  for (let value = 1; value <= 5; value++) scoreButtons.append(button('☆', () => { stars = stars === value ? 0 : value; refreshStars(); }, 'score-button', { 'aria-label': `${value} ${value === 1 ? 'star' : 'stars'}`, 'data-score': value }));
+  for (let value = 1; value <= 5; value++) scoreButtons.append(button('☆', () => { stars = stars === value ? 0 : value; refreshStars(); updateSave(); }, 'score-button', { 'aria-label': `${value} ${value === 1 ? 'star' : 'stars'}`, 'data-score': value }));
   refreshStars();
   form.append(h('div', { class: 'field score-field' }, h('span', { class: 'field-label' }, 'How was it?'), scoreButtons, scoreHint));
   const comment = h('textarea', { id: 'meal-comment', rows: '4', maxlength: '1000', placeholder: 'What did you think? e.g. Lovely sauce, a bit salty', value: existing?.comment || '' });
   form.append(field('Comment', comment));
+  const saveHint = h('p', { class: 'hint save-hint', id: 'save-hint' }, 'Add a photo, a name or a score');
+  save.setAttribute('aria-describedby', 'save-hint');
+  const hasContent = () => !!(selectedPhoto || name.value.trim() || stars || comment.value.trim());
+  function updateSave() {
+    save.disabled = saving || processing || !hasContent() || !validDate(dateInput.value);
+    saveHint.hidden = hasContent();
+  }
+  const snapshot = () => JSON.stringify([dateInput.value, slot, name.value, stars, comment.value]);
+  const initial = snapshot(), initialPhoto = selectedPhoto;
+  editorGuard = { dirty: () => processing || snapshot() !== initial || selectedPhoto !== initialPhoto, busy: () => saving };
+  form.addEventListener('input', updateSave);
+  const updateDate = () => {
+    section.querySelector('.page-header p').textContent = validDate(dateInput.value) ? shortDate(dateInput.value) : 'Choose date';
+    updateSave();
+  };
+  dateInput.addEventListener('input', updateDate);
+  dateInput.addEventListener('change', updateDate);
+  updateSave();
   form.addEventListener('submit', async event => {
-    event.preventDefault(); if (saving || processing || !form.reportValidity()) return;
+    event.preventDefault(); if (saving || processing || !hasContent() || !form.reportValidity()) return;
     if (!validDate(dateInput.value)) { toast('Please choose a valid date.'); return; }
     saving = true; save.disabled = true; save.textContent = 'Saving…';
     try {
       const timestamp = new Date().toISOString();
       await saveMeal({ id: existing?.id || crypto.randomUUID(), date: dateInput.value, slot, name: name.value.trim(), stars, comment: comment.value, photo: selectedPhoto, thumb, createdAt: existing?.createdAt || timestamp, updatedAt: timestamp });
       if (!meals.length) requestPersistence();
-      if (viewId === currentView) { returnToDay(dateInput.value); toast('Meal saved'); }
-    } catch (error) { report(error); }
-    finally { saving = false; save.disabled = false; save.textContent = 'Save'; }
+      if (viewId === currentView) { editorGuard = null; suppressAddUntil = performance.now() + 450; returnToDay(dateInput.value); toast('Meal saved'); }
+    } catch (error) { saving = false; updateSave(); save.textContent = 'Save'; report(error); }
   });
   section.append(form);
   if (existing) section.append(button('Delete meal', async () => {
-    if (await confirmSheet('Delete this meal?', 'This meal and its photo will be removed from this phone.', 'Delete meal')) { await deleteMeal(existing.id); returnToDay(existing.date); toast('Meal deleted'); }
+    if (await confirmSheet('Delete this meal?', 'This meal and its photo will be removed from this phone.', 'Delete meal')) { await deleteMeal(existing.id); editorGuard = null; returnToDay(existing.date); toast('Meal deleted'); }
   }, 'text-button danger-text delete-meal'));
-  section.append(dock(save));
+  section.append(dock(h('div', { class: 'save-actions' }, saveHint, save)));
   return section;
 }
 function sendView(meals, currentView) {
@@ -259,23 +350,26 @@ function sendView(meals, currentView) {
   const preview = h('div', { class: 'share-preview' });
   const preparation = h('p', { class: 'hint share-status', role: 'status' });
   const picture = button('Share as picture', async () => {
-    if (!prepared.length || busy) return;
+    if (!prepared.length || busy || sharing) return;
     busy = true; picture.disabled = text.disabled = true;
     try { const files = prepared; await shareWithRetry(() => shareFiles(files, 'Meals for Paola'), toast); }
-    finally { busy = false; picture.disabled = !prepared.length; text.disabled = !chosen().length; }
+    finally { busy = false; updateShareButtons(); }
   }, 'button primary', { disabled: true });
   const text = button('Share as text', async () => {
+    if (sharing || busy || !chosen().length) return;
     const value = summaryText(chosen(), ...range, note.value);
-    if (navigator.share) await shareWithRetry(() => navigator.share({ text: value }));
-    else {
+    await shareWithRetry(async () => {
+      if (navigator.share) return navigator.share({ text: value });
       try { await navigator.clipboard.writeText(value); toast('Copied'); }
       catch { const copy = h('textarea', { readonly: '', class: 'copy-text', 'aria-label': 'Summary to copy', value }); preview.prepend(copy); copy.focus(); copy.select(); toast('Touch and hold the text to copy it.'); }
-    }
+    });
   }, 'button secondary', { disabled: true });
+  function updateShareButtons() { picture.disabled = sharing || busy || !prepared.length; text.disabled = sharing || busy || !chosen().length; }
+  shareControls.add(updateShareButtons);
   function inRange() { return meals.filter(meal => meal.date >= range[0] && meal.date <= range[1]); }
   function chosen() { return inRange().filter(meal => selected.has(meal.id)); }
   function prepare() {
-    const id = ++prepareId; prepared = []; picture.disabled = true; text.disabled = !chosen().length;
+    const id = ++prepareId; prepared = []; updateShareButtons();
     clearTimeout(prepareTimer);
     if (!chosen().length) { preparation.textContent = ''; return; }
     preparation.textContent = 'Preparing your picture…';
@@ -284,7 +378,7 @@ function sendView(meals, currentView) {
       try {
         const files = await summaryImages(chosen(), ...range, note.value);
         if (id !== prepareId || currentView !== viewId) return;
-        prepared = files; picture.disabled = false; preparation.textContent = `${chosen().length} meals selected · ${files.length} ${files.length === 1 ? 'picture' : 'pictures'}`;
+        prepared = files; updateShareButtons(); preparation.textContent = `${chosen().length} meals selected · ${files.length} ${files.length === 1 ? 'picture' : 'pictures'}`;
       } catch (error) { if (id === prepareId && currentView === viewId) { preparation.textContent = 'Could not prepare the picture. You can still share as text.'; report(error); } }
     }, 180);
   }
@@ -305,8 +399,8 @@ function sendView(meals, currentView) {
       for (const meal of group.meals) {
         const check = h('input', { type: 'checkbox', checked: true, 'aria-label': `Include ${mealName(meal)}`, onchange: () => { check.checked ? selected.add(meal.id) : selected.delete(meal.id); prepare(); } });
         const row = h('label', { class: 'share-row' }, check);
-        row.append(meal.thumb ? photo(meal.thumb, '', 'share-thumb') : h('span', { class: 'share-thumb no-photo', 'aria-hidden': 'true' }, '★'));
-        row.append(h('span', { class: 'share-row-text' }, h('span', { class: 'small muted' }, `${shortDate(meal.date)} · ${capitalise(meal.slot)}`), h('strong', {}, mealName(meal)), h('span', { class: meal.stars ? 'stars small' : 'muted small' }, starText(meal.stars)), meal.comment ? h('span', { class: 'small comment' }, meal.comment) : null));
+        row.append(meal.thumb ? photo(meal.thumb, '', 'share-thumb') : h('span', { class: 'share-thumb no-photo', 'aria-hidden': 'true' }));
+        row.append(h('span', { class: 'share-row-text' }, h('span', { class: 'small muted' }, `${shortDate(meal.date)} · ${capitalise(meal.slot)}`), h('strong', {}, mealName(meal)), h('span', { class: meal.stars ? 'stars small' : 'muted small' }, starDisplay(meal.stars)), meal.comment ? h('span', { class: 'small comment' }, meal.comment) : null));
         preview.append(row);
       }
     }
@@ -328,7 +422,7 @@ function backupView(meals, lastBackup, currentView) {
     if (currentView === viewId && typeof estimate.usage === 'number') stats.append(h('div', {}, h('dt', {}, 'Storage used'), h('dd', {}, `${(estimate.usage / 1024 / 1024).toFixed(1)} MB`)));
   }).catch(() => {});
   const exportButton = button('Preparing backup…', async () => {
-    if (!files || exporting) return;
+    if (!files || exporting || sharing) return;
     exporting = true; exportButton.disabled = true;
     try {
       const prepared = files;
@@ -337,9 +431,11 @@ function backupView(meals, lastBackup, currentView) {
         backupDate.textContent = shortDate(localDate()); toast(result);
       });
     }
-    finally { exporting = false; exportButton.disabled = false; }
+    finally { exporting = false; updateExport(); }
   }, 'button primary', { disabled: true });
-  makeBackup(meals).then(result => { if (currentView === viewId) { files = result; exportButton.textContent = 'Export backup'; exportButton.disabled = false; } }).catch(error => { exportButton.textContent = 'Could not prepare backup'; report(error); });
+  function updateExport() { exportButton.disabled = sharing || exporting || !files; }
+  shareControls.add(updateExport);
+  makeBackup(meals).then(result => { if (currentView === viewId) { files = result; exportButton.textContent = 'Export backup'; updateExport(); } }).catch(error => { exportButton.textContent = 'Could not prepare backup'; report(error); });
   const summary = h('p', { class: 'import-summary', role: 'status' });
   const input = h('input', { id: 'import-backup', type: 'file', multiple: '', accept: '.json,application/json', class: 'visually-hidden', tabindex: '-1', 'aria-label': 'Import backup', onchange: async () => {
     const picked = [...input.files]; if (!picked.length) return;
@@ -363,6 +459,8 @@ function backupView(meals, lastBackup, currentView) {
 }
 async function render() {
   const current = ++viewId;
+  renderedPath = location.hash.slice(1) || '/'; renderedState = history.state || { diaryDepth: 0 };
+  editorGuard = null; shareControls.clear();
   document.querySelector('#share-retry').hidden = true;
   const oldURLs = urls; urls = new Set();
   for (const url of oldURLs) URL.revokeObjectURL(url);
@@ -383,14 +481,26 @@ async function render() {
     else if (path === '/backup') view = backupView(meals, lastBackup, current);
     else view = h('section', {}, header('This page is no longer here'), empty('Let’s go back to your meals', 'The meal may have been deleted.'), button('Back to calendar', () => route('/', true), 'button primary'));
     app.replaceChildren(view); window.scrollTo(0, 0);
+    observeDock();
     document.title = path === '/' ? "Paola's meals" : `${view.querySelector('h1')?.textContent || 'Meals'} · Paola's meals`;
   } catch (error) {
     if (current !== viewId) return;
     app.replaceChildren(h('section', {}, h('h1', {}, "Paola's meals"), h('p', {}, 'Your meals could not be opened. Please check that Safari can save data on this phone.'), button('Try again', render, 'button primary'))); report(error);
   }
 }
-if (!location.hash) history.replaceState({ diaryDepth: 0 }, '', '#/');
-window.addEventListener('popstate', render);
+const dockObserver = new ResizeObserver(entries => {
+  const height = entries[0].target.getBoundingClientRect().height;
+  app.style.setProperty('--dock-height', `${height}px`);
+});
+function observeDock() {
+  dockObserver.disconnect();
+  const bar = app.querySelector('.dock');
+  app.style.setProperty('--dock-height', `${bar?.getBoundingClientRect().height || 0}px`);
+  if (bar) dockObserver.observe(bar);
+}
+if (!location.hash || history.state?.diaryDepth == null) history.replaceState({ diaryDepth: 0 }, '', location.hash || '#/');
+window.addEventListener('popstate', historyChanged);
+window.addEventListener('hashchange', historyChanged);
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && (location.hash === '#/' || !location.hash) && calendarDate !== localDate()) {
     if (month === monthRange(calendarDate)[0]) month = monthRange()[0];
