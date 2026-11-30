@@ -48,12 +48,11 @@ p { overflow-wrap: anywhere; }
 .dock .primary { flex: 1; }
 .dock .secondary { padding-left: 16px; padding-right: 16px; }
 .month-header { margin-bottom: 15px; }
-.month-header .eyebrow { margin-bottom: 18px; }
+.month-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.month-top .eyebrow { margin: 0; }
 .month-heading { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
 .month-heading h1 { font-size: clamp(23px, 6.8vw, 33px); }
 .today-button { background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 700; padding: 10px 13px; border-radius: 22px; min-height: 44px; }
-.month-caption { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
-.month-caption p { font-size: 13px; }
 .month-arrows { display: flex; }
 .weekdays, .calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
 .weekdays { margin-bottom: 8px; color: var(--muted); font-size: 11px; font-weight: 650; text-align: center; }
@@ -71,7 +70,7 @@ p { overflow-wrap: anywhere; }
 .cell-score { position: absolute; z-index: 1; bottom: 6px; left: 5px; font-size: 9px; font-weight: 650; color: var(--gold); }
 .calendar-hint { text-align: center; margin: 17px 0; font-size: 12px; color: var(--muted); }
 .add-today { width: 100%; border: 1px solid var(--border); background: var(--surface); color: var(--accent); }
-.backup-banner { display: block; width: 100%; background: var(--accent-soft); color: var(--accent); border-radius: 12px; padding: 12px 16px; margin-top: 14px; text-align: left; min-height: 46px; font-size: 13px; font-weight: 650; }
+.backup-banner { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; background: var(--accent-soft); color: var(--accent); border-radius: 12px; padding: 12px 16px; margin-top: 14px; text-align: left; min-height: 46px; font-size: 13px; font-weight: 650; }
 .home-tip { display: flex; gap: 5px; align-items: center; background: var(--surface-alt); border-radius: 12px; margin-top: 14px; padding: 10px 4px 10px 14px; font-size: 12px; color: var(--muted); }
 .home-tip .icon-button { flex: 0 0 44px; font-size: 22px; }
 .empty { text-align: center; padding: 40px 14px 28px; }
@@ -141,8 +140,7 @@ input::placeholder, textarea::placeholder { color: var(--muted); opacity: .85; }
 .share-status { margin-top: 20px; }
 .privacy-note { margin-top: 12px; }
 .empty-message { padding: 25px 0; color: var(--muted); }
-.backup-intro { background: var(--surface-alt); border-radius: 16px; padding: 35px 24px 24px; text-align: center; }
-.backup-intro h2 { margin: 26px 0 12px; }
+.backup-intro { background: var(--surface-alt); border-radius: 16px; padding: 24px; text-align: center; }
 .backup-intro p { color: var(--muted); font-size: 14px; }
 .backup-stats { padding: 8px 18px; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); margin: 22px 0; }
 .backup-stats > div { display: flex; align-items: center; justify-content: space-between; padding: 12px 0; font-size: 14px; gap: 12px; }
@@ -186,3 +184,6 @@ dialog .button { width: 100%; margin-top: 9px; }
 .date-change { color: var(--accent); }
 .date-range .date-control { padding: 12px 10px; }
 .date-range .date-display { font-size: 14px; }
+
+.share-retry { display: flex; align-items: center; gap: 12px; }
+.share-retry .button { flex-shrink: 0; }

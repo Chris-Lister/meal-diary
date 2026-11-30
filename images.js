@@ -16,14 +16,14 @@ export function canvasBlob(canvas, quality) {
 }
 export async function processPhoto(file) {
   const image = await imageFromBlob(file);
-  const ratio = Math.min(1, 1600 / Math.max(image.naturalWidth, image.naturalHeight));
+  const ratio = Math.min(1, 1440 / Math.max(image.naturalWidth, image.naturalHeight));
   const canvas = document.createElement('canvas');
   canvas.width = Math.max(1, Math.round(image.naturalWidth * ratio));
   canvas.height = Math.max(1, Math.round(image.naturalHeight * ratio));
   let ctx = canvas.getContext('2d');
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-  const photo = await canvasBlob(canvas, 0.82);
+  const photo = await canvasBlob(canvas, 0.8);
   canvas.width = canvas.height = 360;
   ctx = canvas.getContext('2d');
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 360, 360);

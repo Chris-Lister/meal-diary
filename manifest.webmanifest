@@ -1,7 +1,7 @@
 {
   "name": "Paola's meals",
   "short_name": "Paola's meals",
-  "description": "A little diary of meals, made with care.",
+  "description": "Photograph and score meals, then share a summary.",
   "lang": "en-GB",
   "start_url": "./",
   "scope": "./",

@@ -51,6 +51,8 @@ test.beforeEach(async ({ page, context }) => {
     document.addEventListener('securitypolicyviolation', event => window.__violations.push(`${event.violatedDirective}: ${event.blockedURI}`));
     Object.defineProperty(navigator, 'canShare', { configurable: true, value: () => true });
     Object.defineProperty(navigator, 'share', { configurable: true, value: async data => {
+      (window.__shareAttempts ||= []).push(data);
+      if (window.__denyShare) throw new DOMException('Activation expired', 'NotAllowedError');
       if (window.__cancelShare) throw new DOMException('Cancelled', 'AbortError');
       const files = [];
       for (const file of data.files || []) {
@@ -106,7 +108,7 @@ async function fixture(browser, label, colour = '#d58a39') {
 }
 async function addMeal(page, { date, name, score, comment = '', slot = 'Dinner', photo }) {
   await page.goto(`./#/meal/new/${date}`);
-  await expect(page.getByRole('heading', { name: 'A meal to remember' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Add a meal' })).toBeVisible();
   if (photo) { await page.locator('#take-photo').setInputFiles(photo); await expect(page.getByAltText('Meal photo preview')).toBeVisible(); await expect(page.getByRole('button', { name: 'Save', exact: true })).toBeEnabled(); }
   await page.getByRole('button', { name: slot, exact: true }).click();
   await page.getByLabel('Dish name', { exact: true }).fill(name);
@@ -124,21 +126,21 @@ async function exported(page) {
   return Buffer.from(result.base64, 'base64');
 }
 async function seed(page, photos, date) {
-  const [monday] = weekRange(date);
-  const names = ['Chicken curry', 'Fish pie', 'Roasted tomato soup', 'Lemon chicken', 'Porridge with berries', 'Pasta with greens'];
-  const comments = ['Lovely sauce. More of this, please!', 'A little dry. A bit more sauce next time?', 'Warm and comforting, just right for lunch.', 'The lemon and herbs were delicious.', 'A lovely start to the morning.', 'A good supper. Maybe a little less salt.'];
-  const scores = [5, 2, 4, 5, 0, 3];
-  const mealSlots = ['dinner', 'lunch', 'lunch', 'dinner', 'breakfast', 'dinner'];
-  const offsets = [0, 0, 1, 2, 3, 4];
+  const firstDay = addDays(date, -6);
+  const names = ["Shepherd's pie", 'Leek and potato soup', 'Salmon with new potatoes', 'Roast chicken', 'Lasagne', 'Thai green curry', 'Sausage casserole', 'Jacket potato with beans'];
+  const comments = ['Nice crispy top.', 'A bit thin.', 'Fish cooked just right.', 'Good gravy.', '', 'A bit too spicy.', 'Plenty of veg.', 'Could do with more beans.'];
+  const scores = [5, 2, 4, 5, 0, 3, 4, 3];
+  const mealSlots = ['dinner', 'lunch', 'dinner', 'dinner', 'dinner', 'dinner', 'dinner', 'lunch'];
+  const offsets = [0, 0, 1, 2, 3, 4, 5, 6];
   const data = { app: 'meal-diary', version: 1, exportedAt: new Date().toISOString(), meals: [] };
   for (let i = 0; i < names.length; i++) {
     const photo = `data:image/jpeg;base64,${(await readFile(photos[i % photos.length])).toString('base64')}`;
-    data.meals.push({ id: crypto.randomUUID(), date: addDays(monday, offsets[i]), slot: mealSlots[i], name: names[i], stars: scores[i], comment: comments[i], photo, thumb: photo, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
+    data.meals.push({ id: crypto.randomUUID(), date: addDays(firstDay, offsets[i]), slot: mealSlots[i], name: names[i], stars: scores[i], comment: comments[i], photo, thumb: photo, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() });
   }
   await page.goto('./#/backup');
   await page.getByLabel('Import backup', { exact: true }).setInputFiles({ name: 'sample.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)) });
-  await expect(page.locator('.import-summary')).toHaveText('Added 6 meals, updated 0, skipped 0');
-  return { monday, data };
+  await expect(page.locator('.import-summary')).toHaveText('Added 8 meals, updated 0, skipped 0');
+  return { firstDay, data };
 }
 
 test('month loads locally, Monday first, with local today marked', async ({ page }) => {
@@ -309,9 +311,12 @@ for (const scheme of ['light', 'dark']) {
     test.skip(testInfo.project.name !== 'iPhone 13', 'Owner screenshots use iPhone 13');
     await mkdir('test-output/screens', { recursive: true });
     await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
-    const photos = await Promise.all(['#d58a39', '#aa754d', '#b84f36'].map((colour, i) => fixture(browser, `screens-${scheme}-${i}`, colour)));
+    const photos = [];
+    for (const [i, colour] of ['#b58b50', '#8f984e', '#ef9d86', '#bb7943', '#b84f36', '#77944f', '#734737', '#d8ad59'].entries()) photos.push(await fixture(browser, `screens-${scheme}-${i}`, colour));
     await start(page); const date = await today(page);
-    const { monday } = await seed(page, photos, date);
+    const { firstDay, data } = await seed(page, photos, date);
+    expect(data.meals.every(meal => meal.date >= addDays(date, -6) && meal.date <= date)).toBe(true);
+    expect(new Set(data.meals.map(meal => meal.date)).size).toBe(7);
     const capture = async name => {
       await page.locator('#toast').evaluate(element => { element.hidden = true; });
       await appScreenshot(page, { path: `test-output/screens/${name}-${scheme}.png`, fullPage: true });
@@ -319,13 +324,19 @@ for (const scheme of ['light', 'dark']) {
     };
     await page.goto('./#/'); await expect(page.locator('.cell-photo').first()).toBeVisible(); await capture('01-month');
     await appScreenshot(page, { path: `test-output/screens/01-month-viewport-${scheme}.png`, fullPage: false });
-    await page.goto(`./#/day/${monday}`); await expect(page.locator('.meal-photo').first()).toBeVisible(); await capture('02-day');
+    await page.goto(`./#/day/${firstDay}`); await expect(page.locator('.meal-photo').first()).toBeVisible(); await capture('02-day');
     await page.goto(`./#/meal/new/${date}`);
     await page.locator('#take-photo').setInputFiles(photos[0]); await expect(page.getByAltText('Meal photo preview')).toBeVisible();
-    await page.getByLabel('Dish name').fill('Chicken curry'); await page.getByRole('button', { name: '5 stars', exact: true }).click();
-    await page.getByLabel('Comment').fill('Lovely sauce, and just the right amount of spice. Thank you!');
+    await page.getByRole('button', { name: 'Dinner', exact: true }).click();
+    await page.getByLabel('Dish name').fill("Shepherd's pie"); await page.getByRole('button', { name: '5 stars', exact: true }).click();
+    await page.getByLabel('Comment').fill('Nice crispy top.');
     await capture('03-add-meal');
-    await page.goto('./#/send'); await page.getByLabel('Note for Paola').fill('Thank you Paola! A lovely week of home cooking.');
+    await page.goto('./#/send');
+    await page.getByRole('button', { name: 'Choose dates', exact: true }).click();
+    await page.getByLabel('From', { exact: true }).fill(firstDay);
+    await page.getByLabel('To', { exact: true }).fill(date);
+    await expect(page.locator('.share-row')).toHaveCount(8);
+    await page.getByLabel('Note for Paola').fill('Meals from the last seven days.');
     await expect(page.getByRole('button', { name: 'Share as picture', exact: true })).toBeEnabled(); await capture('04-send');
     await page.getByRole('button', { name: 'Share as picture', exact: true }).click();
     await expect.poll(() => page.evaluate(() => window.__shares.length)).toBe(1);
@@ -433,4 +444,193 @@ test('file downloads and clipboard work when sharing is unavailable', async ({ p
   await page.getByRole('button', { name: 'Export backup', exact: true }).click();
   expect((await backupDownload).suggestedFilename()).toBe(`meals-backup-${date}.json`);
   await expect(page.locator('.backup-stats')).not.toContainText('Never');
+});
+
+async function seedRows(page, count, date) {
+  return page.evaluate(async ({ count, date }) => {
+    const { mergeMeals } = await import('./db.js');
+    const timestamp = new Date().toISOString();
+    const rows = Array.from({ length: count }, (_, i) => ({ id: crypto.randomUUID(), date, slot: 'dinner', name: `Supper ${i + 1}`, stars: i % 6, comment: '', photo: null, thumb: null, createdAt: timestamp, updatedAt: timestamp }));
+    await mergeMeals(rows);
+    return rows;
+  }, { count, date });
+}
+
+test('send starts on last week only when this week is empty', async ({ page }) => {
+  await start(page); const date = await today(page);
+  await page.goto('./#/send');
+  await expect(page.getByRole('button', { name: 'This week', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await seedRows(page, 1, weekRange(date, -1)[0]);
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Last week', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.range-title')).toHaveText(rangeLabel(...weekRange(date, -1)));
+  await expect(page.locator('.share-row')).toHaveCount(1);
+  await seedRows(page, 1, date); await page.reload();
+  await expect(page.getByRole('button', { name: 'This week', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.range-title')).toHaveText(rangeLabel(...weekRange(date)));
+});
+
+test('today advances at midnight and returning to the calendar preserves an open editor', async ({ page }) => {
+  await page.clock.setFixedTime(new Date(2026, 10, 30, 23, 59));
+  await start(page);
+  await expect(page.locator('[aria-current="date"]')).toHaveAttribute('data-date', '2026-11-30');
+  await page.clock.setFixedTime(new Date(2026, 11, 1, 0, 1));
+  await page.getByRole('button', { name: /Add meal for today/ }).click();
+  await expect(page.getByLabel('Date', { exact: true })).toHaveValue('2026-12-01');
+  await page.getByLabel('Dish name').fill('Unfinished supper');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByLabel('Dish name')).toHaveValue('Unfinished supper');
+  await page.getByRole('button', { name: '‹ Back', exact: true }).click();
+  await expect(page.locator('.calendar-grid')).toBeVisible();
+  await page.clock.setFixedTime(new Date(2027, 0, 1, 0, 1));
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  // Browsing a previous month stays there, but today's date is refreshed.
+  await expect(page.getByRole('heading', { name: 'November 2026' })).toBeVisible();
+  await page.getByRole('button', { name: 'Today', exact: true }).click();
+  await page.clock.setFixedTime(new Date(2027, 1, 1, 0, 1));
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(page.getByRole('heading', { name: 'February 2027' })).toBeVisible();
+  await expect(page.locator('[aria-current="date"]')).toHaveAttribute('data-date', '2027-02-01');
+});
+
+test('backup reminder needs five meals, respects fourteen days and snoozes for seven', async ({ page }) => {
+  const now = new Date(2026, 10, 30, 12);
+  await page.clock.setFixedTime(now); await start(page);
+  await seedRows(page, 4, await today(page)); await page.reload();
+  await expect(page.locator('.backup-banner')).toHaveCount(0);
+  await seedRows(page, 1, await today(page)); await page.reload();
+  await expect(page.locator('.backup-banner')).toBeVisible();
+  await page.getByRole('button', { name: 'Not now', exact: true }).click();
+  await page.reload(); await expect(page.locator('.backup-banner')).toHaveCount(0);
+  await page.clock.setFixedTime(new Date(now.getTime() + 7 * 86400000 - 1)); await page.reload();
+  await expect(page.locator('.backup-banner')).toHaveCount(0);
+  await page.clock.setFixedTime(new Date(now.getTime() + 7 * 86400000)); await page.reload();
+  await expect(page.locator('.backup-banner')).toBeVisible();
+  await page.evaluate(async () => (await import('./db.js')).setMeta('lastBackupAt', new Date().toISOString()));
+  await page.reload(); await expect(page.locator('.backup-banner')).toHaveCount(0);
+  await page.clock.setFixedTime(new Date(now.getTime() + 21 * 86400000 - 1)); await page.reload();
+  await expect(page.locator('.backup-banner')).toHaveCount(0);
+  await page.clock.setFixedTime(new Date(now.getTime() + 21 * 86400000)); await page.reload();
+  await expect(page.locator('.backup-banner')).toBeVisible();
+  await page.evaluate(() => { Storage.prototype.setItem = () => { throw new Error('Unavailable'); }; });
+  await page.getByRole('button', { name: 'Not now', exact: true }).click();
+  await expect(page.locator('.backup-banner')).toHaveCount(0);
+});
+
+test('expired share activation retries the same picture, text and backup from a tap', async ({ page }) => {
+  await start(page); await seedRows(page, 1, await today(page));
+  await page.goto('./#/send');
+  for (const kind of ['picture', 'text']) {
+    await page.evaluate(() => { window.__denyShare = true; window.__shareAttempts = []; });
+    await page.getByRole('button', { name: `Share as ${kind}`, exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Tap to share', exact: true })).toBeVisible();
+    await expect(page.locator('#share-retry button')).toHaveCount(1);
+    await page.getByLabel('Note for Paola').fill(`Changed after ${kind} was prepared`);
+    await page.evaluate(() => { window.__denyShare = false; });
+    await page.getByRole('button', { name: 'Tap to share', exact: true }).click();
+    await expect.poll(() => page.evaluate(() => window.__shares.length)).toBe(kind === 'picture' ? 1 : 2);
+    expect(await page.evaluate(() => {
+      const [first, retry] = window.__shareAttempts;
+      return first.text === retry.text && first.title === retry.title && first.files === retry.files;
+    })).toBe(true);
+    await expect(page.locator('#share-retry')).toBeHidden();
+  }
+  await page.goto('./#/backup');
+  await page.evaluate(() => { window.__denyShare = true; window.__shareAttempts = []; });
+  await page.getByRole('button', { name: 'Export backup', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Tap to share', exact: true })).toBeVisible();
+  await expect(page.locator('.backup-stats')).toContainText('Never');
+  // A second activation failure must offer another retry, without marking a backup.
+  await page.getByRole('button', { name: 'Tap to share', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Tap to share', exact: true })).toBeVisible();
+  await expect(page.locator('.backup-stats')).toContainText('Never');
+  await page.evaluate(() => { window.__denyShare = false; });
+  await page.getByRole('button', { name: 'Tap to share', exact: true }).click();
+  await expect(page.locator('.backup-stats')).not.toContainText('Never');
+  expect(await page.evaluate(() => window.__shareAttempts.every(data => data.files === window.__shareAttempts[0].files))).toBe(true);
+});
+
+test('backup parts share together, restore independently and import together', async ({ page }) => {
+  await start(page); const date = await today(page);
+  await seedRows(page, 241, date);
+  await page.goto('./#/backup');
+  await page.getByRole('button', { name: 'Export backup', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__shares.length)).toBe(1);
+  const files = await page.evaluate(() => window.__shares[0].files);
+  expect(files).toHaveLength(3);
+  const inputs = files.map((file, i) => {
+    expect(file.name).toBe(`meals-backup-${date}-part-${i + 1}-of-3.json`);
+    const buffer = Buffer.from(file.base64, 'base64');
+    const data = JSON.parse(buffer.toString());
+    expect(data.version).toBe(1); expect(data.meals).toHaveLength(i === 2 ? 1 : 120);
+    return { name: file.name, mimeType: file.type, buffer };
+  });
+  await page.evaluate(async () => (await import('./db.js')).deleteAll()); await page.reload();
+  // Restore a later part by itself, then all parts (including the overlap).
+  await page.getByLabel('Import backup', { exact: true }).setInputFiles(inputs[1]);
+  await expect(page.locator('.import-summary')).toHaveText('Added 120 meals, updated 0, skipped 0');
+  await page.getByLabel('Import backup', { exact: true }).setInputFiles(inputs);
+  await expect(page.locator('.import-summary')).toHaveText('Added 121 meals, updated 0, skipped 120');
+  await expect(page.locator('.backup-stats')).toContainText('241');
+});
+
+test('multiple imports validate before writing and merge overlapping versions in order', async ({ page }) => {
+  await start(page); const rows = await seedRows(page, 1, await today(page));
+  const doc = { app: 'meal-diary', version: 1, exportedAt: new Date().toISOString(), meals: rows };
+  const newer = structuredClone(doc); newer.meals[0].updatedAt = new Date(Date.parse(rows[0].updatedAt) + 1000).toISOString(); newer.meals[0].comment = 'New version';
+  const input = data => ({ name: 'backup.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(data)) });
+  await page.evaluate(async () => (await import('./db.js')).deleteAll());
+  await page.goto('./#/backup');
+  await page.getByLabel('Import backup', { exact: true }).setInputFiles([input(doc), input({ ...doc, version: 99 })]);
+  await expect(page.locator('.import-summary')).toContainText('No meals were changed.');
+  expect(await page.evaluate(async () => (await (await import('./db.js')).allMeals()).length)).toBe(0);
+  await page.getByLabel('Import backup', { exact: true }).setInputFiles([input(doc), input(newer), input(doc)]);
+  await expect(page.locator('.import-summary')).toHaveText('Added 1 meals, updated 1, skipped 1');
+  expect(await page.evaluate(async () => (await (await import('./db.js')).allMeals())[0].comment)).toBe('New version');
+});
+
+test('photos are bounded to 1440 pixels and legacy exports stay importable', async ({ page }) => {
+  await start(page);
+  const result = await page.evaluate(async () => {
+    const { processPhoto, canvasBlob, imageFromBlob } = await import('./images.js');
+    const { makeBackup, readBackup } = await import('./backup.js');
+    const canvas = document.createElement('canvas'); canvas.width = 2400; canvas.height = 1800;
+    const ctx = canvas.getContext('2d'); ctx.fillStyle = '#af5c32'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    const original = await canvasBlob(canvas, 0.95);
+    const quality = []; const nativeToBlob = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (callback, type, value) { quality.push(value); return nativeToBlob.call(this, callback, type, value); };
+    let processed;
+    try { processed = await processPhoto(original); }
+    finally { HTMLCanvasElement.prototype.toBlob = nativeToBlob; }
+    const full = await imageFromBlob(processed.photo), thumb = await imageFromBlob(processed.thumb);
+    const timestamp = new Date().toISOString();
+    const meal = { id: crypto.randomUUID(), date: '2026-11-30', slot: 'dinner', name: 'Legacy photo', stars: 3, comment: '', photo: original, thumb: processed.thumb, createdAt: timestamp, updatedAt: timestamp };
+    const [file] = await makeBackup([meal]); const [restored] = await readBackup(file); const legacy = await imageFromBlob(restored.photo);
+    return { full: [full.naturalWidth, full.naturalHeight], thumb: [thumb.naturalWidth, thumb.naturalHeight], quality, legacy: [legacy.naturalWidth, legacy.naturalHeight], type: restored.photo.type };
+  });
+  expect(result).toEqual({ full: [1440, 1080], thumb: [360, 360], quality: [0.8, 0.72], legacy: [1440, 1080], type: 'image/jpeg' });
+});
+
+test('backup byte limit splits before sixty MiB even below 120 meals', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'iPhone 13', 'Large-file boundary needs one WebKit run');
+  test.setTimeout(120000);
+  await start(page);
+  const result = await page.evaluate(async () => {
+    const { makeBackup, readBackup } = await import('./backup.js');
+    const { canvasBlob } = await import('./images.js');
+    const canvas = document.createElement('canvas'); canvas.width = canvas.height = 360;
+    const jpeg = await canvasBlob(canvas, 0.8);
+    // Valid JPEG with trailing padding exercises the real byte cap without a
+    // huge canvas or a test-only limit in the implementation.
+    const photo = new Blob([jpeg, new Uint8Array(1024 * 1024 - jpeg.size)], { type: 'image/jpeg' });
+    const timestamp = new Date().toISOString();
+    const meals = Array.from({ length: 46 }, (_, i) => ({ id: crypto.randomUUID(), date: '2026-11-30', slot: 'dinner', name: `Meal ${i}`, stars: 4, comment: '好'.repeat(1000), photo, thumb: jpeg, createdAt: timestamp, updatedAt: timestamp }));
+    const files = await makeBackup(meals);
+    const parts = [];
+    for (const file of files) parts.push({ size: file.size, count: (await readBackup(file)).length });
+    return parts;
+  });
+  expect(result).toHaveLength(2);
+  expect(result.every(part => part.size <= 60 * 1024 * 1024 && part.count <= 120)).toBe(true);
+  expect(result.reduce((sum, part) => sum + part.count, 0)).toBe(46);
 });

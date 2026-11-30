@@ -1,4 +1,4 @@
-const CACHE = 'meals-v1-1';
+const CACHE = 'meals-v1-2';
 const SHELL = ['./', './index.html', './styles.css', './app.js', './dates.js', './db.js', './images.js', './backup.js', './share.js', './manifest.webmanifest', './icons/icon.svg', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -9,7 +9,10 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET' || new URL(event.request.url).origin !== self.location.origin) return;
   const fresh = fetch(event.request).then(async response => {
-    if (response.ok) { const cache = await caches.open(CACHE); await cache.put(event.request, response.clone()); }
+    if (response.ok) {
+      try { const cache = await caches.open(CACHE); await cache.put(event.request, response.clone()); }
+      catch { /* Storage failures must not discard a successful network response. */ }
+    }
     return response;
   });
   event.waitUntil(fresh.catch(() => {}));

@@ -96,7 +96,7 @@ export async function summaryImages(meals, from, to, note) {
       }
     }
     ctx.fillStyle = '#70665e'; ctx.font = '24px -apple-system, BlinkMacSystemFont, sans-serif';
-    ctx.fillText(`Made with care · ${Math.floor(start / 10) + 1} of ${Math.ceil(ordered.length / 10)}`, 64, canvas.height - 52);
+    if (ordered.length > 10) ctx.fillText(`Picture ${Math.floor(start / 10) + 1} of ${Math.ceil(ordered.length / 10)}`, 64, canvas.height - 52);
     files.push(new File([await canvasBlob(canvas, 0.85)], `meals-${from}-${Math.floor(start / 10) + 1}.jpg`, { type: 'image/jpeg' }));
     canvas.width = canvas.height = 0;
   }
@@ -108,5 +108,5 @@ export function canShareFiles(files) {
 export async function shareFiles(files, title) {
   if (canShareFiles(files)) { await navigator.share({ files, title }); return 'Shared'; }
   for (const file of files) downloadFile(file);
-  return files.length > 1 ? 'Pictures downloaded' : 'File downloaded';
+  return files.length > 1 ? 'Files downloaded' : 'File downloaded';
 }

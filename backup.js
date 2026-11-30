@@ -23,10 +23,32 @@ function decodePhoto(value) {
   return new Blob([bytes], { type: `image/${type}` });
 }
 export async function makeBackup(meals) {
-  const rows = [];
-  for (const meal of meals) rows.push({ ...meal, photo: meal.photo ? await blobToDataURL(meal.photo) : null, thumb: meal.thumb ? await blobToDataURL(meal.thumb) : null });
-  const data = { app: 'meal-diary', version: 1, exportedAt: new Date().toISOString(), meals: rows };
-  return new File([JSON.stringify(data)], `meals-backup-${localDate()}.json`, { type: 'application/json' });
+  const prefix = JSON.stringify({ app: 'meal-diary', version: 1, exportedAt: new Date().toISOString() }).slice(0, -1) + ',"meals":[';
+  const suffix = ']}';
+  const overhead = new Blob([prefix, suffix]).size;
+  const parts = [];
+  let rows = [], size = overhead;
+  const finish = () => {
+    parts.push(new Blob([prefix, ...rows.flatMap((row, i) => i ? [',', row] : [row]), suffix], { type: 'application/json' }));
+    rows = []; size = overhead;
+  };
+  for (const meal of meals) {
+    let photo = meal.photo;
+    // Older diaries may still contain larger photos. Bound those exports too,
+    // without changing the stored meal or its thumbnail.
+    if (photo) {
+      const image = await imageFromBlob(photo);
+      if (photo.type !== 'image/jpeg' || photo.size >= MAX_PHOTO || Math.max(image.naturalWidth, image.naturalHeight) > 1440) photo = (await processPhoto(photo)).photo;
+    }
+    const row = JSON.stringify({ ...meal, photo: photo ? await blobToDataURL(photo) : null, thumb: meal.thumb ? await blobToDataURL(meal.thumb) : null });
+    const bytes = new Blob([row]).size;
+    if (rows.length && (rows.length >= 120 || size + 1 + bytes > 60 * 1024 * 1024)) finish();
+    if (overhead + bytes > 60 * 1024 * 1024) throw new Error('A meal is too large to back up. Please choose a smaller photo.');
+    size += bytes + (rows.length ? 1 : 0); rows.push(row);
+  }
+  if (rows.length || !parts.length) finish();
+  const date = localDate();
+  return parts.map((part, i) => new File([part], `meals-backup-${date}${parts.length > 1 ? `-part-${i + 1}-of-${parts.length}` : ''}.json`, { type: 'application/json' }));
 }
 export async function readBackup(file) {
   // A bound on the whole document also avoids accidentally reading huge unrelated files.
@@ -48,7 +70,7 @@ export async function readBackup(file) {
       const thumbImage = meal.thumb ? await imageFromBlob(meal.thumb) : null;
       if (meal.photo) {
         const image = await imageFromBlob(meal.photo);
-        const keepPhoto = meal.photo.type === 'image/jpeg' && Math.max(image.naturalWidth, image.naturalHeight) <= 1600;
+        const keepPhoto = meal.photo.type === 'image/jpeg' && Math.max(image.naturalWidth, image.naturalHeight) <= 1440;
         const keepThumb = meal.thumb?.type === 'image/jpeg' && thumbImage?.naturalWidth === 360 && thumbImage?.naturalHeight === 360;
         if (!keepPhoto || !keepThumb) {
           const processed = await processPhoto(meal.photo);

@@ -45,7 +45,10 @@ export async function mergeMeals(meals) {
     const tx = db.transaction('meals', 'readwrite');
     const store = tx.objectStore('meals');
     const counts = { added: 0, updated: 0, skipped: 0 };
-    for (const meal of meals) {
+    let index = 0;
+    function next() {
+      if (index >= meals.length) return;
+      const meal = meals[index++];
       const request = store.get(meal.id);
       request.onsuccess = () => {
         try {
@@ -53,9 +56,13 @@ export async function mergeMeals(meals) {
           if (!old) { store.put(meal); counts.added++; }
           else if (Date.parse(meal.updatedAt) > Date.parse(old.updatedAt)) { store.put(meal); counts.updated++; }
           else counts.skipped++;
+          // Queue the next read after this write so overlapping backup parts
+          // see the latest version inside the same atomic transaction.
+          next();
         } catch (error) { tx.abort(); reject(error); }
       };
     }
+    next();
     tx.oncomplete = () => resolve(counts);
     tx.onerror = event => reject(event.target.error || tx.error || new Error('Could not save changes.'));
     tx.onabort = () => reject(tx.error);
