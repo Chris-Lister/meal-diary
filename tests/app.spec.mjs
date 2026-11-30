@@ -50,8 +50,8 @@ const problems = new WeakMap();
 test.beforeEach(async ({ page, context }) => {
   const errors = [];
   problems.set(page, errors);
-  page.on('pageerror', error => errors.push(error.message));
-  page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+  page.on('pageerror', error => errors.push(error.stack || error.message));
+  page.on('console', message => { if (message.type() === 'error') errors.push({ message: message.text(), location: message.location() }); });
   context.on('request', request => {
     const url = new URL(request.url());
     if (url.origin !== origin) errors.push(`External request: ${request.url()}`);
@@ -392,7 +392,13 @@ for (const scheme of ['light', 'dark']) {
     expect(summary.width).toBe(1080);
     await writeFile(`${screenDir}/05-summary-${scheme}.jpg`, Buffer.from(summary.base64, 'base64'));
     if (scheme === 'light') await writeFile('test-output/summary-1.jpg', Buffer.from(summary.base64, 'base64'));
-    await page.goto('./#/backup'); await page.reload(); await expect(page.getByRole('button', { name: 'Export backup', exact: true })).toBeEnabled(); await capture('06-backup');
+    await page.goto('./#/backup');
+    // Hash navigation returns before backup preparation finishes. Reloading
+    // during its FileReader work makes WebKit report a blob access-control error
+    // from the departing document. Wait for preparation before resetting paint.
+    await expect(page.getByRole('button', { name: 'Export backup', exact: true })).toBeEnabled();
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Export backup', exact: true })).toBeEnabled(); await capture('06-backup');
   });
 }
 
@@ -713,6 +719,78 @@ test('draft Back, browser Back and hash links keep edits until Discard', async (
   await page.getByRole('button', { name: 'Discard', exact: true }).click();
   await expect(page.getByRole('heading', { name: 'Backup', exact: true })).toBeVisible();
   expect(await page.evaluate(async () => (await (await import('./db.js')).allMeals())[0].comment)).toBe('');
+});
+
+for (const { label, backs, keep, inApp = false } of [
+  { label: 'one browser Back + Keep editing', backs: 1, keep: true },
+  { label: 'two browser Backs + Keep editing', backs: 2, keep: true },
+  { label: 'two browser Backs + Discard', backs: 2, keep: false },
+  { label: 'in-app Back + Keep editing', backs: 0, keep: true, inApp: true },
+  { label: 'in-app Back + Discard', backs: 0, keep: false, inApp: true },
+  { label: 'in-app Back then browser Back + Discard', backs: 1, keep: false, inApp: true },
+]) {
+  test(`discard sheet: ${label}`, async ({ page }) => {
+    await start(page);
+    const calendarURL = page.url();
+    await page.getByRole('button', { name: "Add today's meal", exact: true }).click();
+    await page.getByLabel('Dish name').fill('Unsaved supper');
+    const editorURL = page.url();
+    if (inApp) await page.getByRole('button', { name: '‹ Back', exact: true }).click();
+    for (let i = 0; i < backs; i++) {
+      await page.goBack();
+      await expect(page.getByRole('dialog')).toBeVisible();
+      await expect(page).toHaveURL(editorURL);
+    }
+    await expect(page.getByRole('heading', { name: 'Discard this meal?' })).toBeVisible();
+    await page.getByRole('button', { name: keep ? 'Keep editing' : 'Discard', exact: true }).click();
+    await expect(page.getByRole('dialog')).not.toBeVisible();
+    await expect(page).toHaveURL(keep ? editorURL : calendarURL);
+    if (keep) {
+      await expect(page.getByLabel('Dish name')).toHaveValue('Unsaved supper');
+      // A subsequent Back still targets the calendar after keeping the draft.
+      await page.goBack();
+      await page.getByRole('button', { name: 'Discard', exact: true }).click();
+      await expect(page).toHaveURL(calendarURL);
+    }
+    await expect(page.locator('.calendar-grid')).toBeVisible();
+    expect(await page.evaluate(async () => (await (await import('./db.js')).allMeals()).length)).toBe(0);
+  });
+}
+
+test('repeated Back discards to the day that opened the editor', async ({ page }) => {
+  await start(page);
+  const calendarURL = page.url();
+  await page.locator(`[data-date="${await today(page)}"]`).click();
+  const dayURL = page.url();
+  await page.getByRole('button', { name: '+  Add a meal', exact: true }).click();
+  await page.getByLabel('Dish name').fill('Unsaved supper');
+  const editorURL = page.url();
+  for (let i = 0; i < 2; i++) {
+    await page.goBack();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await expect(page).toHaveURL(editorURL);
+  }
+  await page.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(page).toHaveURL(dayURL);
+  await expect(page.getByRole('heading', { name: 'No meals yet' })).toBeVisible();
+  await page.getByRole('button', { name: '‹ Back', exact: true }).click();
+  await expect(page).toHaveURL(calendarURL);
+  await expect(page.locator('.calendar-grid')).toBeVisible();
+});
+
+test('discard uses the first destination even if a later traversal heads elsewhere', async ({ page }) => {
+  await start(page);
+  await page.getByRole('button', { name: "Add today's meal", exact: true }).click();
+  await page.getByLabel('Dish name').fill('Unsaved supper');
+  const editorURL = page.url();
+  await page.evaluate(() => { location.hash = '#/backup'; });
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await expect(page).toHaveURL(editorURL);
+  await page.goBack();
+  await expect(page).toHaveURL(editorURL);
+  await page.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(page).toHaveURL(/#\/backup$/);
+  await expect(page.getByRole('heading', { name: 'Backup', exact: true })).toBeVisible();
 });
 
 test('rapid Save touch taps store once and stay on the day', async ({ page }) => {

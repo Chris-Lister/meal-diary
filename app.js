@@ -10,7 +10,7 @@ let viewId = 0;
 let urls = new Set();
 let toastTimer;
 let calendarDate;
-let editorGuard, renderedPath, renderedState, restoringHistory, checkingHistory = false;
+let editorGuard, renderedPath, renderedState, restoringHistory, checkingHistory;
 let suppressAddUntil = 0, sharing = false;
 const shareControls = new Set();
 async function mayLeaveEditor() {
@@ -23,16 +23,39 @@ async function mayLeaveEditor() {
 }
 async function historyChanged() {
   const path = location.hash.slice(1) || '/';
-  if (restoringHistory && path === renderedPath) { restoringHistory(); restoringHistory = null; return; }
-  if (checkingHistory || path === renderedPath) return;
+  if (restoringHistory) {
+    if (path === renderedPath) { restoringHistory(); restoringHistory = null; }
+    // popstate and hashchange can both announce the traversal being restored.
+    // The sheet opens only after that restoration finishes.
+    return;
+  }
+  if (checkingHistory) {
+    if (path !== renderedPath || history.state?.diaryDepth !== renderedState.diaryDepth) {
+      // A sheet is already deciding the first navigation. Pin the draft again
+      // immediately, without opening another sheet or changing that destination.
+      checkingHistory.pinnedPath = path;
+      if (history.state?.diaryDepth == null) history.replaceState({ diaryDepth: renderedState.diaryDepth + 1, previousPath: renderedPath }, '');
+      renderedState = { diaryDepth: history.state.diaryDepth + 1, previousPath: path };
+      history.pushState(renderedState, '', `#${renderedPath}`);
+    }
+    return;
+  }
+  if (path === renderedPath) return;
   if (editorGuard && (editorGuard.dirty() || editorGuard.busy())) {
-    checkingHistory = true;
+    const navigation = checkingHistory = { path };
     // Hash links create an unnumbered forward entry; our routes carry their depth.
     const delta = history.state?.diaryDepth != null ? history.state.diaryDepth - renderedState.diaryDepth : 1;
     await new Promise(resolve => { restoringHistory = resolve; history.go(-(delta || 1)); });
     const leave = await mayLeaveEditor();
-    checkingHistory = false;
-    if (leave) { editorGuard = null; history.go(delta || 1); }
+    checkingHistory = null;
+    if (leave) {
+      editorGuard = null;
+      if (!navigation.pinnedPath) history.go(delta || 1);
+      // Re-pushing leaves exactly one entry above the most recent traversal.
+      // Only go Back if that entry is the originally requested destination.
+      else if (navigation.pinnedPath === navigation.path) history.back();
+      else route(navigation.path, true);
+    }
     return;
   }
   if (history.state?.diaryDepth == null) history.replaceState({ diaryDepth: (renderedState?.diaryDepth || 0) + 1, previousPath: renderedPath }, '');
@@ -62,9 +85,10 @@ function route(path, replace = false) {
   render();
 }
 async function back(fallback = '/') {
-  if (document.querySelector('#confirm-sheet').open || !await mayLeaveEditor()) return;
-  editorGuard = null;
-  if (history.state?.diaryDepth > 0) history.back(); else route(fallback, true);
+  if (document.querySelector('#confirm-sheet').open) return;
+  // Browser and in-app Back share the same pending navigation and sheet.
+  if (history.state?.diaryDepth > 0) history.back();
+  else if (await mayLeaveEditor()) { editorGuard = null; route(fallback, true); }
 }
 function returnToDay(date) {
   if (history.state?.previousPath === `/day/${date}`) history.back();
