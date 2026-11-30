@@ -2,13 +2,15 @@ import { test as base, expect, webkit, devices } from '@playwright/test';
 import { mkdir, writeFile, readFile, cp } from 'node:fs/promises';
 import { localDate, weekRange, addDays, monthLabel, shortDate, rangeLabel } from '../dates.js';
 
-const origin = `http://127.0.0.1:${process.env.MEALS_TEST_PORT || 8765}`;
+const liveURL = process.env.MEALS_BASE_URL;
+const origin = liveURL ? new URL(liveURL).origin : `http://127.0.0.1:${process.env.MEALS_TEST_PORT || 8765}`;
+const baseURL = liveURL || `${origin}/`;
 // WebKit 2388 cannot persist even a trivial Blob in an ephemeral context on this
 // Mac. Fresh on-disk profiles exercise real IndexedDB Blobs, as installed Safari does.
 const test = base.extend({
   context: async ({}, use, testInfo) => {
     const { defaultBrowserType, ...device } = devices[testInfo.project.name];
-    const context = await webkit.launchPersistentContext(testInfo.outputPath('profile'), { ...device, baseURL: `${origin}/`, locale: 'en-GB', headless: true });
+    const context = await webkit.launchPersistentContext(testInfo.outputPath('profile'), { ...device, baseURL, locale: 'en-GB', headless: true });
     try { await use(context); }
     finally {
       await context.close();
@@ -320,6 +322,7 @@ for (const scheme of ['light', 'dark']) {
     const capture = async name => {
       await page.locator('#toast').evaluate(element => { element.hidden = true; });
       await appScreenshot(page, { path: `test-output/screens/${name}-${scheme}.png`, fullPage: true });
+      await appScreenshot(page, { path: `test-output/screens/${name}-viewport-${scheme}.png`, fullPage: false });
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'No horizontal overflow').toBe(true);
     };
     await page.goto('./#/'); await expect(page.locator('.cell-photo').first()).toBeVisible(); await capture('01-month');
