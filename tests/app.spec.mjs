@@ -86,11 +86,10 @@ async function fixture(browser, label, colour = '#d58a39') {
   await page.setContent('<html><head><meta name="viewport" content="width=device-width, initial-scale=1"></head><body style="margin:0"><canvas width="600" height="420"></canvas></body></html>');
   await page.evaluate(colour => {
     const c = document.querySelector('canvas').getContext('2d');
-    c.fillStyle = '#c7b39a'; c.fillRect(0, 0, 600, 420);
-    c.fillStyle = '#ffffff20'; for (let y = 0; y < 420; y += 20) c.fillRect(0, y, 600, 1);
-    c.shadowColor = '#4d382d55'; c.shadowBlur = 20; c.shadowOffsetY = 12;
-    c.fillStyle = '#faf3e6'; c.beginPath(); c.ellipse(300, 215, 230, 183, 0, 0, Math.PI * 2); c.fill();
-    c.shadowBlur = 0; c.shadowOffsetY = 0; c.strokeStyle = '#dfd1bc'; c.lineWidth = 2; c.beginPath(); c.ellipse(300, 215, 194, 153, 0, 0, Math.PI * 2); c.stroke();
+    c.fillStyle = '#D1D1D6'; c.fillRect(0, 0, 600, 420);
+    c.shadowColor = '#00000020'; c.shadowBlur = 20; c.shadowOffsetY = 12;
+    c.fillStyle = '#FFFFFF'; c.beginPath(); c.ellipse(300, 215, 230, 183, 0, 0, Math.PI * 2); c.fill();
+    c.shadowBlur = 0; c.shadowOffsetY = 0; c.strokeStyle = '#D1D1D6'; c.lineWidth = 2; c.beginPath(); c.ellipse(300, 215, 194, 153, 0, 0, Math.PI * 2); c.stroke();
     c.fillStyle = colour; c.beginPath(); c.ellipse(265, 221, 132, 109, -.2, 0, Math.PI * 2); c.fill();
     for (let i = 0; i < 45; i++) {
       const x = 183 + (i * 73 % 170), y = 150 + (i * 31 % 130);
@@ -156,6 +155,32 @@ test('month loads locally, Monday first, with local today marked', async ({ page
   await page.getByRole('button', { name: 'Today', exact: true }).click();
   await expect(page.getByRole('heading', { name: monthLabel(date) })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('native palette replaces the old page colours in light and dark mode', async ({ page }) => {
+  const css = await readFile(new URL('../styles.css', import.meta.url), 'utf8');
+  expect(css).not.toMatch(/#faf7f2|#f3ece3|#efe7dc|#c2552e|#a64324|#b84f36|terracotta|cream|beige/i);
+  await start(page);
+  for (const [scheme, background, surface, accent, text, emptyStar] of [
+    ['light', 'rgb(242, 242, 247)', 'rgb(255, 255, 255)', 'rgb(0, 122, 255)', 'rgb(0, 0, 0)', 'rgb(199, 199, 204)'],
+    ['dark', 'rgb(0, 0, 0)', 'rgb(28, 28, 30)', 'rgb(10, 132, 255)', 'rgb(255, 255, 255)', 'rgb(72, 72, 74)'],
+  ]) {
+    await page.emulateMedia({ colorScheme: scheme, reducedMotion: 'reduce' });
+    await page.goto('./#/');
+    await expect(page.locator('body')).toHaveCSS('background-color', background);
+    expect(['rgb(250, 247, 242)', 'rgb(243, 236, 227)', 'rgb(239, 231, 220)']).not.toContain(await page.locator('body').evaluate(el => getComputedStyle(el).backgroundColor));
+    await expect(page.locator('body')).toHaveCSS('color', text);
+    await expect(page.locator('.calendar-card')).toHaveCSS('background-color', surface);
+    await expect(page.locator('.is-today .day-number')).toHaveCSS('background-color', accent);
+    await expect(page.locator('h1')).toHaveCSS('font-size', '34px');
+    await expect(page.locator('.eyebrow, .plate-mark')).toHaveCount(0);
+    await page.getByRole('button', { name: "Add today's meal", exact: true }).click();
+    await expect(page.locator('.score-button').first()).toHaveCSS('color', emptyStar);
+    await page.getByRole('button', { name: '3 stars', exact: true }).click();
+    await expect(page.locator('.score-button.selected').first()).toHaveCSS('color', 'rgb(255, 149, 0)');
+    await expect(page.locator('.primary')).toHaveCSS('background-color', accent);
+    await expect(page.locator('.primary')).toHaveCSS('color', 'rgb(255, 255, 255)');
+  }
 });
 
 test('main flow: photo meals, count, edit, delete, history and reload', async ({ page, browser }, testInfo) => {
@@ -292,7 +317,7 @@ test('offline reload works after the app shell is installed', async ({ page, con
   await context.setOffline(true);
   await page.reload();
   await expect(page.locator('.calendar-grid .day-cell')).toHaveCount(42);
-  await page.getByRole('button', { name: /Add meal for today/ }).click();
+  await page.getByRole('button', { name: /Add today's meal/ }).click();
   await page.getByLabel('Dish name').fill('Offline supper');
   await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Edit Offline supper' })).toBeVisible();
@@ -381,7 +406,7 @@ test('photo object URLs are released on view changes', async ({ page, browser },
   });
   const photo = await fixture(browser, `urls-${testInfo.project.name}`);
   await start(page); const date = await today(page);
-  await page.getByRole('button', { name: /Add meal for today/ }).click();
+  await page.getByRole('button', { name: /Add today's meal/ }).click();
   await page.locator('#take-photo').setInputFiles(photo);
   await expect(page.getByAltText('Meal photo preview')).toBeVisible();
   await page.getByLabel('Dish name').fill('Photo memory');
@@ -478,7 +503,7 @@ test('today advances at midnight and returning to the calendar preserves an open
   await start(page);
   await expect(page.locator('[aria-current="date"]')).toHaveAttribute('data-date', '2026-11-30');
   await page.clock.setFixedTime(new Date(2026, 11, 1, 0, 1));
-  await page.getByRole('button', { name: /Add meal for today/ }).click();
+  await page.getByRole('button', { name: /Add today's meal/ }).click();
   await expect(page.getByLabel('Date', { exact: true })).toHaveValue('2026-12-01');
   await page.getByLabel('Dish name').fill('Unfinished supper');
   await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));

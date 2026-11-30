@@ -1,4 +1,4 @@
-import { localDate, parseDate, validDate, addDays, weekRange, monthRange, shortDate, monthLabel, rangeLabel, slots, capitalise, scoreLabels, starText, mealName, sortMeals } from './dates.js';
+import { localDate, parseDate, validDate, addDays, weekRange, monthRange, shortDate, monthLabel, rangeLabel, slots, capitalise, scoreLabels, mealName, sortMeals } from './dates.js';
 import { allMeals, saveMeal, deleteMeal, getMeta, setMeta, deleteAll, mergeMeals } from './db.js';
 import { processPhoto } from './images.js';
 import { makeBackup, readBackup } from './backup.js';
@@ -25,6 +25,9 @@ function h(tag, props = {}, ...children) {
 }
 function button(label, action, className = 'button secondary', attrs = {}) {
   return h('button', { type: 'button', class: className, onclick: action, ...attrs }, label);
+}
+function starDisplay(stars) {
+  return stars ? [h('span', { class: 'star-filled' }, '★'.repeat(stars)), h('span', { class: 'star-empty' }, '☆'.repeat(5 - stars))] : 'Not scored';
 }
 function route(path, replace = false) {
   history[replace ? 'replaceState' : 'pushState']({ diaryDepth: (history.state?.diaryDepth || 0) + (replace ? 0 : 1), previousPath: replace ? history.state?.previousPath : location.hash.slice(1) || '/' }, '', `#${path}`);
@@ -73,7 +76,7 @@ function header(title, fallback = '/', subtitle) {
   return h('header', { class: 'page-header' }, button('‹ Back', () => back(fallback), 'back'), h('h1', {}, title), subtitle ? h('p', { class: 'muted' }, subtitle) : null);
 }
 function dock(...children) { return h('div', { class: 'dock' }, h('div', { class: 'dock-inner' }, children)); }
-function empty(title, text) { return h('div', { class: 'empty' }, h('div', { class: 'plate-mark', 'aria-hidden': 'true' }, '★'), h('h2', {}, title), h('p', { class: 'muted' }, text)); }
+function empty(title, text) { return h('div', { class: 'empty' }, h('h2', {}, title), h('p', { class: 'muted' }, text)); }
 function field(label, control, hint) { return h('div', { class: 'field' }, h('label', { for: control.dataset.controlId || control.id }, label), control, hint ? h('p', { class: 'hint' }, hint) : null); }
 function dateControl(input) {
   const display = h('span', { class: 'date-display', 'aria-hidden': 'true' });
@@ -107,8 +110,13 @@ function moveMonth(count) {
 function calendar(meals, lastBackup) {
   const today = localDate();
   calendarDate = today;
-  const top = h('header', { class: 'month-header' }, h('div', { class: 'month-top' }, h('p', { class: 'eyebrow' }, "PAOLA’S MEALS"), button('Today', () => { month = monthRange()[0]; render(); }, 'today-button')),
-    h('div', { class: 'month-heading' }, h('h1', {}, monthLabel(month)), h('div', { class: 'month-arrows' }, button('‹', () => moveMonth(-1), 'icon-button', { 'aria-label': 'Previous month' }), button('›', () => moveMonth(1), 'icon-button', { 'aria-label': 'Next month' }))));
+  const top = h('header', { class: 'month-header' },
+    h('div', { class: 'month-top' },
+      button('Today', () => { month = monthRange()[0]; render(); }, 'today-button'),
+      h('div', { class: 'month-arrows' },
+        button('‹', () => moveMonth(-1), 'icon-button', { 'aria-label': 'Previous month' }),
+        button('›', () => moveMonth(1), 'icon-button', { 'aria-label': 'Next month' }))),
+    h('h1', {}, monthLabel(month)));
   const grid = h('div', { class: 'calendar-grid', 'aria-label': monthLabel(month) });
   const start = weekRange(month)[0];
   const byDate = new Map();
@@ -122,7 +130,7 @@ function calendar(meals, lastBackup) {
     if (image) cell.append(photo(image, '', 'cell-photo'));
     cell.append(h('span', { class: 'day-number' }, parseDate(date).getDate()));
     if (rows.length > 1) cell.append(h('span', { class: 'meal-count' }, rows.length));
-    if (rows.length) cell.append(h('span', { class: 'cell-score', 'aria-hidden': 'true' }, average ? `★ ${average}` : '•'));
+    if (rows.length) cell.append(h('span', { class: 'cell-score', 'aria-hidden': 'true' }, average ? [h('span', { class: 'star-filled' }, '★'), ` ${average}`] : '•'));
     grid.append(cell);
   }
   let touch;
@@ -133,9 +141,9 @@ function calendar(meals, lastBackup) {
     if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.5) moveMonth(dx < 0 ? 1 : -1);
     touch = null;
   }, { passive: true });
-  const section = h('section', { class: 'month-view' }, top, h('div', { class: 'weekdays' }, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => h('span', {}, day))), grid,
+  const section = h('section', { class: 'month-view' }, top, h('div', { class: 'calendar-card' }, h('div', { class: 'weekdays' }, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => h('span', {}, day))), grid),
     h('p', { class: 'calendar-hint' }, 'Tap a day to add a meal'),
-    button('+  Add meal for today', () => route(`/meal/new/${localDate()}`), 'button add-today'));
+    button("Add today's meal", () => route(`/meal/new/${localDate()}`), 'button add-today'));
   let reminderHiddenUntil = 0;
   try { reminderHiddenUntil = Number(localStorage.getItem('backup-reminder-hidden-until')) || 0; } catch { /* Optional preference. */ }
   if (meals.length >= 5 && (!lastBackup || Date.now() - Date.parse(lastBackup) >= 14 * 86400000) && Date.now() >= reminderHiddenUntil) {
@@ -163,7 +171,7 @@ function dayView(date, meals) {
   else section.append(h('div', { class: 'meal-list' }, rows.map(meal => {
     const card = button('', () => route(`/meal/${meal.id}`), 'meal-card', { 'aria-label': `Edit ${mealName(meal)}` });
     if (meal.photo) card.append(photo(meal.photo, mealName(meal), 'meal-photo'));
-    card.append(h('span', { class: 'meal-body' }, h('span', { class: 'eyebrow' }, capitalise(meal.slot)), h('span', { class: 'dish-name' }, mealName(meal)), h('span', { class: meal.stars ? 'stars' : 'muted small', 'aria-label': meal.stars ? `${meal.stars} out of 5 stars` : 'Not scored' }, starText(meal.stars)), meal.comment ? h('span', { class: 'comment' }, meal.comment) : null));
+    card.append(h('span', { class: 'meal-body' }, h('span', { class: 'meal-slot' }, capitalise(meal.slot)), h('span', { class: 'dish-name' }, mealName(meal)), h('span', { class: meal.stars ? 'stars' : 'muted small', 'aria-label': meal.stars ? `${meal.stars} out of 5 stars` : 'Not scored' }, starDisplay(meal.stars)), meal.comment ? h('span', { class: 'comment' }, meal.comment) : null));
     return card;
   })));
   section.append(dock(button('+  Add a meal', () => route(`/meal/new/${date}`), 'button primary')));
@@ -186,8 +194,8 @@ function mealEditor(date, existing, meals, currentView) {
     photoArea.replaceChildren();
     if (selectedPhoto) {
       previewURL = objectURL(selectedPhoto);
-      photoArea.append(h('img', { src: previewURL, alt: 'Meal photo preview', class: 'photo-preview' }), h('div', { class: 'photo-actions' }, button('Change', () => picker.click(), 'button secondary', { disabled: processing }), button('Remove', () => { photoRequest++; selectedPhoto = thumb = null; showPhoto(); }, 'button secondary', { disabled: processing })));
-    } else photoArea.append(h('div', { class: 'photo-placeholder' }, h('div', { class: 'plate-mark', 'aria-hidden': 'true' }, '★'), h('p', {}, 'Start with a photo'), h('span', { class: 'hint' }, 'Or just tell us what was on the plate')));
+      photoArea.append(h('img', { src: previewURL, alt: 'Meal photo preview', class: 'photo-preview' }), h('div', { class: 'photo-actions' }, button('Change', () => picker.click(), 'button secondary', { disabled: processing }), button('Remove', () => { photoRequest++; selectedPhoto = thumb = null; showPhoto(); }, 'button secondary danger-text', { disabled: processing })));
+    } else photoArea.append(h('div', { class: 'photo-placeholder' }, h('p', {}, 'Start with a photo'), h('span', { class: 'hint' }, 'Or just tell us what was on the plate')));
     if (!selectedPhoto) photoArea.append(h('div', { class: 'photo-actions' }, button('Take photo', () => camera.click(), 'button secondary', { disabled: processing }), button('Choose photo', () => picker.click(), 'button secondary', { disabled: processing })));
     if (processing) photoArea.append(h('p', { class: 'photo-status', role: 'status' }, 'Saving photo…'));
   }
@@ -305,8 +313,8 @@ function sendView(meals, currentView) {
       for (const meal of group.meals) {
         const check = h('input', { type: 'checkbox', checked: true, 'aria-label': `Include ${mealName(meal)}`, onchange: () => { check.checked ? selected.add(meal.id) : selected.delete(meal.id); prepare(); } });
         const row = h('label', { class: 'share-row' }, check);
-        row.append(meal.thumb ? photo(meal.thumb, '', 'share-thumb') : h('span', { class: 'share-thumb no-photo', 'aria-hidden': 'true' }, '★'));
-        row.append(h('span', { class: 'share-row-text' }, h('span', { class: 'small muted' }, `${shortDate(meal.date)} · ${capitalise(meal.slot)}`), h('strong', {}, mealName(meal)), h('span', { class: meal.stars ? 'stars small' : 'muted small' }, starText(meal.stars)), meal.comment ? h('span', { class: 'small comment' }, meal.comment) : null));
+        row.append(meal.thumb ? photo(meal.thumb, '', 'share-thumb') : h('span', { class: 'share-thumb no-photo', 'aria-hidden': 'true' }));
+        row.append(h('span', { class: 'share-row-text' }, h('span', { class: 'small muted' }, `${shortDate(meal.date)} · ${capitalise(meal.slot)}`), h('strong', {}, mealName(meal)), h('span', { class: meal.stars ? 'stars small' : 'muted small' }, starDisplay(meal.stars)), meal.comment ? h('span', { class: 'small comment' }, meal.comment) : null));
         preview.append(row);
       }
     }
