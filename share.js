@@ -54,9 +54,9 @@ export async function summaryImages(meals, from, to, note) {
     const headerHeight = 48 + titleLines * 53 + 22 + (noteLines ? noteLines * 42 + 22 : 0);
     const rowHeights = new Map(batch.map(meal => {
       ctx.font = `bold 34px ${font}`;
-      const nameLines = wrapped(ctx, mealName(meal), 682, 2).length;
+      const nameLines = wrapped(ctx, mealName(meal), 682, 3).length;
       ctx.font = `28px ${font}`;
-      const commentLines = wrapped(ctx, meal.comment, 682, 5).length;
+      const commentLines = wrapped(ctx, meal.comment, 682, 10).length;
       return [meal, Math.max(268, 64 + nameLines * 40 + 48 + commentLines * 31 + 24)];
     }));
     canvas.height = headerHeight + [...rowHeights.values()].reduce((sum, height) => sum + height + 20, 0) + grouped(batch).length * 78 + 80;
@@ -82,13 +82,13 @@ export async function summaryImages(meals, from, to, note) {
         ctx.fillStyle = '#6C6C70'; ctx.font = `27px ${font}`;
         ctx.fillText(`${shortDate(meal.date)} · ${capitalise(meal.slot)}`, 320, y + 24);
         ctx.fillStyle = '#000000'; ctx.font = `bold 34px ${font}`;
-        const nameY = lines(ctx, mealName(meal), 320, y + 64, 682, 40, 2);
+        const nameY = lines(ctx, mealName(meal), 320, y + 64, 682, 40, 3);
         ctx.font = `34px ${font}`;
         if (meal.stars) {
-          for (let star = 0; star < 5; star++) { ctx.fillStyle = star < meal.stars ? '#FF9500' : '#C7C7CC'; ctx.fillText(star < meal.stars ? '★' : '☆', 320 + star * 40, nameY + 3); }
+          for (let star = 0; star < 5; star++) { ctx.fillStyle = star < meal.stars ? '#9C5700' : '#76767B'; ctx.fillText(star < meal.stars ? '★' : '☆', 320 + star * 40, nameY + 3); }
         } else { ctx.fillStyle = '#6C6C70'; ctx.font = `26px ${font}`; ctx.fillText('Not scored', 320, nameY + 8); }
         ctx.fillStyle = '#6C6C70'; ctx.font = `28px ${font}`;
-        lines(ctx, meal.comment, 320, nameY + 48, 682, 31, 5);
+        lines(ctx, meal.comment, 320, nameY + 48, 682, 31, 10);
         ctx.fillStyle = '#D1D1D6'; ctx.fillRect(64, y + rowHeight + 9, 952, 1);
         y += rowHeight + 20;
       }

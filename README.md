@@ -9,7 +9,9 @@ A small personal web app for one iPhone: a month calendar where you photograph e
 
 ## How it works
 
-Open `https://chris-lister.github.io/meal-diary/` in Safari, then **Share → Add to Home Screen**. Tap a day to add a meal, photo, score and comment. Use **Send to Paola** to choose dates and share a picture or text. The app opens your share sheet; you choose the recipient and send it yourself. Pictures contain up to ten selected meals each.
+Open `https://chris-lister.github.io/meal-diary/` in Safari, then **Share → Add to Home Screen**. Tap a day to add a meal, photo, score and comment. Use **Send to Paola** to choose dates and share a picture or text. The app opens your share sheet; you choose the recipient and send it yourself. Pictures contain up to ten selected meals each, with up to three lines per dish name and ten per comment; longer text ends in an ellipsis. Text sharing keeps the full words.
+
+The bottom calendar bar contains **Add today’s meal** and **Send to Paola**; **Backup** is at the top left. Meals need a photo, name, score or comment before Save becomes available. Leaving a changed editor with Back or browser history asks whether to keep editing or discard the changes.
 
 The app is plain HTML, CSS and JavaScript, with no build step or external dependencies at runtime. All paths are relative so it works under `/meal-diary/`. A service worker caches the app shell after the first successful visit for offline use. It refreshes same-origin resources from the network, with a three-second timeout and a cached fallback.
 
@@ -36,10 +38,10 @@ Open `http://127.0.0.1:8772/`. Stop your own manual server before running tests;
 On this Mac, heavy commands must use the shared queue:
 
 ```sh
-MEALS_TEST_PORT=8772 ~/bin/heavy-run -- npx --no-install playwright test
+MEALS_TEST_PORT=8772 ~/bin/heavy-run -- npx --no-install playwright test --workers=1
 ~/bin/heavy-run -- node scripts/make-icons.mjs
 ```
 
-Tests use the installed WebKit browser only, iPhone 13 and iPhone SE, two workers and no retries. Each app test uses a fresh persistent profile in ignored test output: this Mac's WebKit 2388 cannot store IndexedDB Blobs in temporary contexts. The screenshot helper suppresses Playwright's empty inline style injection; the app's CSP remains enforced and every violation fails the test. They check local-only requests, CSP, the meal lifecycle, sharing, backups, offline use, dates and responsive layout. Fixture JPEGs are generated locally at test time. Screenshot data uses eight meals from today and the previous six days, with the Send screen explicitly covering that range. Owner screenshots in both light and dark mode are saved to `test-output/screens/`; the first summary image is `test-output/summary-1.jpg`. Full-page review captures move the action bar to the end of the document so it does not cover content; viewport captures of every screen show its actual fixed position. Generated test output is ignored by git.
+Tests use the installed WebKit browser only, iPhone 13 and iPhone SE, one worker, one browser at a time and no retries. Each app test uses a fresh persistent profile in ignored test output: this Mac's WebKit 2388 cannot store IndexedDB Blobs in temporary contexts. The screenshot helper suppresses Playwright's empty inline style injection; the app's CSP remains enforced and every violation fails the test. They check local-only requests, CSP, the meal lifecycle, sharing, backups, offline use, dates and responsive layout. Fixture JPEGs are generated locally at test time. Screenshot data uses eight meals from today and the previous six days, with the Send screen explicitly covering that range. Owner screenshots in both light and dark mode are saved to `test-output/screens/iPhone-13/` and `test-output/screens/iPhone-SE/` (including 390 × 844 iPhone 13 viewport captures); the first summary image is `test-output/summary-1.jpg`. Full-page review captures move the action bar to the end of the document so it does not cover content; viewport captures of every screen show its actual fixed position. Generated test output is ignored by git.
 
 WebKit emulation cannot exercise the real iPhone camera, native share sheet or Home Screen installation. Those need a final check on the phone. HEIC decoding depends on the phone's Safari support. Keep a backup before clearing Safari data or changing devices.
