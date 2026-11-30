@@ -1,4 +1,5 @@
-let database;
+import { mealBytes } from './images.js';
+let database, connection;
 export function openDB() {
   if (!database) database = new Promise((resolve, reject) => {
     const request = indexedDB.open('meal-diary', 1);
@@ -7,14 +8,15 @@ export function openDB() {
       db.createObjectStore('meals', { keyPath: 'id' }).createIndex('date', 'date');
       db.createObjectStore('meta', { keyPath: 'key' });
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => { connection = request.result; resolve(connection); };
     request.onerror = () => { database = null; reject(request.error); };
     request.onblocked = () => reject(new Error('Please close other diary tabs, then try again.'));
   });
   return database;
 }
 async function transaction(store, mode, action) {
-  const db = await openDB();
+  // Once open, start the transaction synchronously, including during pagehide.
+  const db = connection || await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(store, mode);
     const request = action(tx.objectStore(store));
@@ -24,22 +26,29 @@ async function transaction(store, mode, action) {
   });
 }
 export const allMeals = () => transaction('meals', 'readonly', store => store.getAll());
-export const saveMeal = meal => transaction('meals', 'readwrite', store => store.put(meal));
+export const getMeal = id => transaction('meals', 'readonly', store => store.get(id));
+export const saveMeal = async meal => {
+  const row = await mealBytes(meal);
+  return transaction('meals', 'readwrite', store => store.put(row));
+};
 export const deleteMeal = id => transaction('meals', 'readwrite', store => store.delete(id));
 export const getMeta = async key => (await transaction('meta', 'readonly', store => store.get(key)))?.value;
 export const setMeta = (key, value) => transaction('meta', 'readwrite', store => store.put({ key, value }));
+export const deleteMeta = key => transaction('meta', 'readwrite', store => store.delete(key));
 export async function deleteAll() {
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['meals', 'meta'], 'readwrite');
     tx.objectStore('meals').clear();
     tx.objectStore('meta').delete('lastBackupAt');
+    tx.objectStore('meta').delete('draft');
     tx.oncomplete = resolve;
     tx.onerror = event => reject(event.target.error || tx.error || new Error('Could not save changes.'));
     tx.onabort = () => reject(tx.error);
   });
 }
 export async function mergeMeals(meals) {
+  meals = await Promise.all(meals.map(mealBytes));
   const db = await openDB();
   return new Promise((resolve, reject) => {
     const tx = db.transaction('meals', 'readwrite');

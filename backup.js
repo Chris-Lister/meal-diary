@@ -1,5 +1,5 @@
 import { validDate, slots, localDate } from './dates.js';
-import { blobToDataURL, processPhoto, imageFromBlob } from './images.js';
+import { blobToDataURL, processPhoto, imageFromBlob, toBlob, mealBytes } from './images.js';
 const MAX_PHOTO = 8 * 1024 * 1024;
 const fields = ['id', 'date', 'slot', 'name', 'stars', 'comment', 'photo', 'thumb', 'createdAt', 'updatedAt'];
 const fail = () => { throw new Error('This is not a valid meals backup. No meals were changed.'); };
@@ -33,7 +33,7 @@ export async function makeBackup(meals) {
     rows = []; size = overhead;
   };
   for (const meal of meals) {
-    let photo = meal.photo;
+    let photo = meal.photo ? toBlob(meal.photo) : null;
     // Older diaries may still contain larger photos. Bound those exports too,
     // without changing the stored meal or its thumbnail.
     if (photo) {
@@ -80,5 +80,5 @@ export async function readBackup(file) {
       } else if (meal.thumb) fail();
     } catch { fail(); }
   }
-  return validated;
+  return Promise.all(validated.map(mealBytes));
 }

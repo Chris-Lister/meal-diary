@@ -930,7 +930,7 @@ test('calendar uses a later photo below the number and keeps all six rows above 
   }
 });
 
-test('picture permits three name lines and ten comment lines before ellipsis; text stays whole', async ({ page }) => {
+test('picture retains every name and comment line without ellipsis', async ({ page }) => {
   await start(page);
   const result = await page.evaluate(async () => {
     const { summaryImages, summaryText } = await import('./share.js');
@@ -948,8 +948,8 @@ test('picture permits three name lines and ten comment lines before ellipsis; te
   expect(result.exact.filter(v => v.text.startsWith('Name')).map(v => v.text)).toEqual(['Name one', 'Name two', 'Name three']);
   expect(result.exact.filter(v => v.text.startsWith('Comment'))).toHaveLength(10);
   expect(result.exact.some(v => v.text.endsWith('…'))).toBe(false);
-  expect(result.overflow.filter(v => v.text.startsWith('Name')).at(-1).text).toBe('Name three…');
-  expect(result.overflow.filter(v => v.text.startsWith('Comment')).at(-1).text).toBe('Comment 10…');
+  expect(result.overflow.filter(v => v.text.startsWith('Name')).at(-1).text).toBe('Name four');
+  expect(result.overflow.filter(v => v.text.startsWith('Comment')).at(-1).text).toBe('Comment eleven');
   expect(result.text).toContain('Name four'); expect(result.text).toContain('Comment eleven');
 });
 
@@ -995,4 +995,210 @@ test('enabled text meets AA contrast and fixed bars are opaque in both themes', 
       }
     }
   }
+});
+
+async function photosDecode(page) {
+  await expect(page.locator('img').first()).toBeVisible();
+  await expect.poll(() => page.locator('img').evaluateAll(images => images.length > 0 && images.every(img => img.complete && img.naturalWidth > 0))).toBe(true);
+}
+async function draftValue(page) {
+  return page.evaluate(async () => (await import('./db.js')).getMeta('draft'));
+}
+
+test('photo regression: add, move, reopen, reload and edit 15 times', async ({ page, context }, testInfo) => {
+  test.setTimeout(240000);
+  const photo = await fixture(context, `repeat-${testInfo.project.name}`);
+  await start(page);
+  for (let i = 0; i < 15; i++) {
+    await addMeal(page, { date: '2026-11-30', name: `Photo regression ${i}`, photo });
+    await photosDecode(page);
+    await page.getByRole('button', { name: `Edit Photo regression ${i}`, exact: true }).click();
+    await photosDecode(page);
+    await page.getByLabel('Date', { exact: true }).fill('2026-12-01');
+    await page.getByLabel('Dish name', { exact: true }).fill(`Moved photo regression ${i}`);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.locator('.meal-card').last()).toBeVisible(); await photosDecode(page);
+    await page.getByRole('button', { name: `Edit Moved photo regression ${i}`, exact: true }).click();
+    await photosDecode(page);
+    await page.reload(); await photosDecode(page);
+    await page.getByLabel('Comment', { exact: true }).fill(`Comment ${i}`);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.locator('.meal-card').last()).toBeVisible(); await photosDecode(page);
+  }
+  expect(await page.evaluate(async () => (await (await import('./db.js')).allMeals()).every(meal => [meal.photo, meal.thumb].every(image => image.bytes instanceof ArrayBuffer && image.type === 'image/jpeg')))).toBe(true);
+});
+
+test('v2 IndexedDB Blob records display, export unchanged and edit into inline bytes', async ({ page }) => {
+  await start(page);
+  const original = await page.evaluate(async () => {
+    const { openDB } = await import('./db.js');
+    const { canvasBlob, processPhoto, toBlob, blobToDataURL } = await import('./images.js');
+    const canvas = document.createElement('canvas'); canvas.width = 600; canvas.height = 420;
+    const ctx = canvas.getContext('2d'); ctx.fillStyle = '#875432'; ctx.fillRect(0, 0, 600, 420);
+    const images = await processPhoto(await canvasBlob(canvas, .8));
+    const timestamp = new Date().toISOString(), id = crypto.randomUUID();
+    const photo = toBlob(images.photo), thumb = toBlob(images.thumb);
+    const db = await openDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('meals', 'readwrite');
+      tx.objectStore('meals').put({ id, date: '2026-11-30', slot: 'dinner', name: 'Legacy meal', stars: 4, comment: 'Original', photo, thumb, createdAt: timestamp, updatedAt: timestamp });
+      tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+    });
+    return { id, photo: await blobToDataURL(photo), thumb: await blobToDataURL(thumb), timestamp };
+  });
+  await page.goto('./#/day/2026-11-30'); await photosDecode(page);
+  const before = JSON.parse((await exported(page)).toString());
+  expect(before.version).toBe(1); expect(before.meals[0].photo).toBe(original.photo); expect(before.meals[0].thumb).toBe(original.thumb);
+  expect(await page.evaluate(async () => {
+    const { getMeal, openDB } = await import('./db.js');
+    const meal = (await (await import('./db.js')).allMeals())[0];
+    const db = await openDB();
+    return { version: db.version, stores: [...db.objectStoreNames], blob: (await getMeal(meal.id)).photo instanceof Blob };
+  })).toEqual({ version: 1, stores: ['meals', 'meta'], blob: true });
+  await page.goto(`./#/meal/${original.id}`); await photosDecode(page);
+  await page.getByLabel('Comment', { exact: true }).fill('Edited legacy feedback');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.locator('.meal-card')).toBeVisible(); await photosDecode(page);
+  await page.reload(); await photosDecode(page);
+  const after = JSON.parse((await exported(page)).toString());
+  expect(after.meals[0]).toMatchObject({ id: original.id, photo: original.photo, thumb: original.thumb, comment: 'Edited legacy feedback', createdAt: original.timestamp });
+  expect(await page.evaluate(async id => {
+    const row = await (await import('./db.js')).getMeal(id);
+    return [row.photo, row.thumb].every(value => value.bytes instanceof ArrayBuffer && !(value instanceof Blob));
+  }, original.id)).toBe(true);
+  await page.getByLabel('Import backup', { exact: true }).setInputFiles({ name: 'legacy.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ ...before, meals: [{ ...before.meals[0], id: crypto.randomUUID() }] })) });
+  await expect(page.locator('.import-summary')).toHaveText('Added 1 meals, updated 0, skipped 0');
+  expect(await page.evaluate(async () => (await (await import('./db.js')).allMeals()).every(row => row.photo.bytes instanceof ArrayBuffer && row.thumb.bytes instanceof ArrayBuffer))).toBe(true);
+});
+
+test('photo error re-reads once and then replaces a failed image with a neutral placeholder', async ({ page, context }, testInfo) => {
+  const photo = await fixture(context, `retry-${testInfo.project.name}`);
+  await start(page); await addMeal(page, { date: '2026-11-30', name: 'Retry photo', photo });
+  await photosDecode(page);
+  const img = page.locator('.meal-photo'); const oldURL = await img.getAttribute('src');
+  await page.evaluate(async () => {
+    const { allMeals, saveMeal } = await import('./db.js');
+    const { canvasBlob, processPhoto } = await import('./images.js');
+    const canvas = document.createElement('canvas'); canvas.width = 200; canvas.height = 100;
+    await saveMeal({ ...(await allMeals())[0], ...await processPhoto(await canvasBlob(canvas, .8)) });
+  });
+  await img.dispatchEvent('error');
+  await expect.poll(() => img.getAttribute('src')).not.toBe(oldURL);
+  await photosDecode(page);
+  expect(await img.evaluate(image => image.naturalWidth)).toBe(200);
+  await img.dispatchEvent('error');
+  await expect(page.getByRole('img', { name: 'Photo unavailable' })).toBeVisible();
+  await expect(page.locator('img')).toHaveCount(0);
+});
+
+test('new meal draft reload restores photo, date, slot, name, stars and comment; Save clears it', async ({ page, context }, testInfo) => {
+  const photo = await fixture(context, `recover-${testInfo.project.name}`);
+  await start(page); await page.goto('./#/meal/new/2026-11-30');
+  await page.locator('#choose-photo').setInputFiles(photo); await photosDecode(page);
+  await page.getByLabel('Dish name', { exact: true }).fill('Unsaved dinner');
+  await page.getByLabel('Date', { exact: true }).fill('2026-12-01');
+  await page.getByRole('button', { name: 'Lunch', exact: true }).click();
+  await page.getByRole('button', { name: '4 stars', exact: true }).click();
+  await page.getByLabel('Comment', { exact: true }).fill('Remember this sauce');
+  await expect.poll(async () => (await draftValue(page))?.comment).toBe('Remember this sauce');
+  expect(await page.evaluate(async () => {
+    const draft = await (await import('./db.js')).getMeta('draft');
+    return draft.target === 'new:2026-11-30' && draft.photoChanged && [draft.photo, draft.thumb].every(value => value.bytes instanceof ArrayBuffer);
+  })).toBe(true);
+  await page.reload();
+  await expect(page.getByLabel('Dish name', { exact: true })).toHaveValue('Unsaved dinner');
+  await expect(page.getByLabel('Date', { exact: true })).toHaveValue('2026-12-01');
+  await expect(page.getByRole('button', { name: 'Lunch', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: '4 stars', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByLabel('Comment', { exact: true })).toHaveValue('Remember this sauce');
+  await expect(page.locator('#toast')).toHaveText('Restored your unsaved changes'); await photosDecode(page);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Edit Unsaved dinner' })).toBeVisible();
+  expect(await draftValue(page)).toBeUndefined();
+  await page.reload(); expect(await draftValue(page)).toBeUndefined(); await photosDecode(page);
+});
+
+test('edit draft survives immediate reload and reload of its discard sheet', async ({ page, context }, testInfo) => {
+  const photo = await fixture(context, `edit-recover-${testInfo.project.name}`);
+  await start(page); await addMeal(page, { date: '2026-11-30', name: 'Saved dinner', photo, comment: 'Saved feedback' });
+  await page.getByRole('button', { name: 'Edit Saved dinner' }).click();
+  await page.getByLabel('Dish name', { exact: true }).fill('Unsaved name');
+  await page.getByLabel('Comment', { exact: true }).fill('Unsaved edit');
+  // Exercise reload before the 400 ms debounce, without waiting for meta.
+  await page.reload();
+  await expect(page.getByLabel('Comment', { exact: true })).toHaveValue('Unsaved edit'); await photosDecode(page);
+  await page.getByRole('button', { name: '‹ Back', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel('Comment', { exact: true })).toHaveValue('Unsaved edit');
+  await expect(page.getByRole('dialog')).not.toBeVisible();
+  await page.getByRole('button', { name: '‹ Back', exact: true }).click();
+  await page.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Edit Saved dinner' })).toBeVisible();
+  expect(await draftValue(page)).toBeUndefined();
+  await page.getByRole('button', { name: 'Edit Saved dinner' }).click();
+  await expect(page.getByLabel('Comment', { exact: true })).toHaveValue('Saved feedback'); await photosDecode(page);
+});
+
+test('background flush and month banner Continue / Discard recover or remove the draft', async ({ page }) => {
+  await start(page); await page.goto('./#/meal/new/2026-11-30');
+  await page.getByLabel('Dish name', { exact: true }).fill('Background draft');
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect.poll(async () => (await draftValue(page))?.name).toBe('Background draft');
+  await page.goto('./?launch=1#/'); await expect(page.locator('.draft-banner')).toContainText('You have an unsaved meal');
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(page.getByLabel('Dish name', { exact: true })).toHaveValue('Background draft');
+  await expect(page.locator('#toast')).toHaveText('Restored your unsaved changes');
+  await page.goto('./?launch=2#/');
+  await page.locator('.draft-banner').getByRole('button', { name: 'Discard', exact: true }).click();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  expect((await draftValue(page)).name).toBe('Background draft');
+  await page.locator('.draft-banner').getByRole('button', { name: 'Discard', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(page.locator('.draft-banner')).toHaveCount(0); expect(await draftValue(page)).toBeUndefined();
+  await page.reload(); await expect(page.locator('.draft-banner')).toHaveCount(0);
+});
+
+test('draft restoration and cleanup stay with their editor target', async ({ page }) => {
+  await start(page); await addMeal(page, { date: '2026-11-30', name: 'Existing meal', comment: 'Saved comment' });
+  const id = await page.evaluate(async () => (await (await import('./db.js')).allMeals())[0].id);
+  await page.goto('./#/meal/new/2026-12-01');
+  await page.getByLabel('Dish name', { exact: true }).fill('Different unsaved meal');
+  await expect.poll(async () => (await draftValue(page))?.name).toBe('Different unsaved meal');
+  await page.goto(`./?launch=other#/meal/${id}`);
+  await expect(page.getByLabel('Dish name', { exact: true })).toHaveValue('Existing meal');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Edit Existing meal' })).toBeVisible();
+  expect((await draftValue(page)).target).toBe('new:2026-12-01');
+  await page.goto('./#/');
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(page.getByLabel('Dish name', { exact: true })).toHaveValue('Different unsaved meal');
+});
+
+test('full long comments are drawn and all summary pictures fit 1080 by 8000', async ({ page }) => {
+  await start(page);
+  const result = await page.evaluate(async () => {
+    const { summaryImages } = await import('./share.js');
+    const { imageFromBlob } = await import('./images.js');
+    const captures = [], original = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y) { captures.push({ text, x, y, height: this.canvas.height }); return original.call(this, text, x, y); };
+    const date = '2026-11-30';
+    const meal = { date, createdAt: new Date().toISOString(), name: 'Long name '.repeat(8), slot: 'dinner', stars: 4, comment: 'Long feedback line. '.repeat(45) + ' END_OF_COMMENT' };
+    try {
+      const ordinary = await summaryImages(Array.from({ length: 11 }, (_, i) => ({ ...meal, name: `Meal ${i}` })), date, date, '');
+      const tall = await summaryImages(Array.from({ length: 3 }, (_, i) => ({ ...meal, comment: 'Line\n'.repeat(190) + `END_${i}` })), date, date, '');
+      const giant = await summaryImages([{ ...meal, comment: '\n'.repeat(900) + 'LAST_LINE' }], date, date, '');
+      const sizes = [];
+      for (const file of [...ordinary, ...tall, ...giant]) { const image = await imageFromBlob(file); sizes.push([image.naturalWidth, image.naturalHeight]); }
+      return { captures, sizes, ordinary: ordinary.length, tall: tall.length, giant: giant.length };
+    } finally { CanvasRenderingContext2D.prototype.fillText = original; }
+  });
+  expect(result.captures.filter(v => v.text.includes('END_OF_COMMENT'))).toHaveLength(11);
+  for (const ending of ['END_0', 'END_1', 'END_2', 'LAST_LINE']) expect(result.captures.some(v => v.text.includes(ending))).toBe(true);
+  expect(result.captures.every(v => v.y + 31 <= v.height && !v.text.includes('…'))).toBe(true);
+  expect(result.sizes.every(([width, height]) => width === 1080 && height <= 8000)).toBe(true);
+  expect(result.ordinary).toBe(2); expect(result.tall).toBe(3); expect(result.giant).toBeGreaterThan(1);
 });

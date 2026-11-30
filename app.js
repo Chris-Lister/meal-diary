@@ -1,6 +1,6 @@
 import { localDate, parseDate, validDate, addDays, weekRange, monthRange, shortDate, monthLabel, rangeLabel, slots, capitalise, scoreLabels, mealName, sortMeals } from './dates.js';
-import { allMeals, saveMeal, deleteMeal, getMeta, setMeta, deleteAll, mergeMeals } from './db.js';
-import { processPhoto } from './images.js';
+import { allMeals, getMeal, saveMeal, deleteMeal, getMeta, setMeta, deleteMeta, deleteAll, mergeMeals } from './db.js';
+import { processPhoto, toBlob, imageBytes, mealBytes } from './images.js';
 import { makeBackup, readBackup } from './backup.js';
 import { grouped, summaryText, summaryImages, shareFiles } from './share.js';
 
@@ -16,9 +16,10 @@ const shareControls = new Set();
 async function mayLeaveEditor() {
   if (!editorGuard) return true;
   if (editorGuard.busy()) return false;
-  if (!editorGuard.dirty()) return true;
+  if (!editorGuard.dirty()) { await editorGuard.flush().catch(report); return true; }
+  await editorGuard.flush().catch(report);
   const discard = await confirmSheet('Discard this meal?', 'Your changes have not been saved.', 'Discard', 'Keep editing');
-  if (discard) editorGuard = null;
+  if (discard) { await editorGuard.clear(); editorGuard = null; }
   return discard;
 }
 async function historyChanged() {
@@ -132,9 +133,27 @@ function report(error) {
 function requestPersistence() {
   try { navigator.storage?.persist?.()?.catch(() => {}); } catch { /* Persistence is best effort. */ }
 }
-function objectURL(blob) { const url = URL.createObjectURL(blob); urls.add(url); return url; }
+function objectURL(blob) { const url = URL.createObjectURL(toBlob(blob)); urls.add(url); return url; }
 function revoke(url) { URL.revokeObjectURL(url); urls.delete(url); }
-function photo(blob, alt, className) { return h('img', { src: objectURL(blob), alt, class: className, decoding: 'async' }); }
+function photo(value, alt, className, reload) {
+  const current = viewId;
+  let retried = false;
+  const img = h('img', { src: objectURL(value), alt, class: className, decoding: 'async', onerror: async () => {
+    if (current !== viewId || !img.isConnected) return;
+    revoke(img.src);
+    if (!retried) {
+      retried = true;
+      try {
+        const fresh = await imageBytes(reload ? await reload() : value);
+        if (current !== viewId || !img.isConnected) return;
+        if (fresh) { img.src = objectURL(fresh); return; }
+      } catch { /* An unreadable old photo still gets a neutral placeholder. */ }
+    }
+    img.replaceWith(h('span', { class: `${className} no-photo photo-unavailable`, role: 'img', 'aria-label': 'Photo unavailable' }));
+  } });
+  return img;
+}
+const freshPhoto = (id, field) => async () => (await getMeal(id))?.[field];
 function header(title, fallback = '/', subtitle) {
   return h('header', { class: 'page-header' }, button('‹ Back', () => back(fallback), 'back'), h('h1', {}, title), subtitle ? h('p', { class: 'muted' }, subtitle) : null);
 }
@@ -171,7 +190,7 @@ function confirmSheet(title, message, yes, no = 'Cancel') {
 function moveMonth(count) {
   const value = parseDate(month); value.setDate(1); value.setMonth(value.getMonth() + count); month = localDate(value); render();
 }
-function calendar(meals, lastBackup) {
+function calendar(meals, lastBackup, draft) {
   const today = localDate();
   calendarDate = today;
   const top = h('header', { class: 'month-header' },
@@ -194,7 +213,7 @@ function calendar(meals, lastBackup) {
     const image = withPhoto?.thumb || withPhoto?.photo;
     const cell = button('', () => route(`/day/${date}`), `day-cell${date.slice(0, 7) !== month.slice(0, 7) ? ' outside' : ''}${date === today ? ' is-today' : ''}${image ? ' has-photo' : ''}`, { 'data-date': date, 'aria-label': `${shortDate(date)}${date === today ? ', today' : ''}, ${rows.length} ${rows.length === 1 ? 'meal' : 'meals'}`, ...(date === today ? { 'aria-current': 'date' } : {}) });
     cell.append(h('span', { class: 'day-number' }, parseDate(date).getDate()));
-    if (image || rows.length > 1) cell.append(h('span', { class: 'cell-thumbnail' }, image ? photo(image, '', 'cell-photo') : null, rows.length > 1 ? h('span', { class: 'meal-count' }, rows.length) : null));
+    if (image || rows.length > 1) cell.append(h('span', { class: 'cell-thumbnail' }, image ? photo(image, '', 'cell-photo', freshPhoto(withPhoto.id, withPhoto.thumb ? 'thumb' : 'photo')) : null, rows.length > 1 ? h('span', { class: 'meal-count' }, rows.length) : null));
     if (rows.length) cell.append(h('span', { class: 'cell-score', 'aria-hidden': 'true' }, average ? [h('span', { class: 'star-filled' }, '★'), ` ${average}`] : '•'));
     grid.append(cell);
   }
@@ -208,6 +227,12 @@ function calendar(meals, lastBackup) {
   }, { passive: true });
   const section = h('section', { class: 'month-view' }, top, h('div', { class: 'calendar-card' }, h('div', { class: 'weekdays' }, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(day => h('span', {}, day))), grid),
     h('p', { class: 'calendar-hint' }, 'Tap a day to add a meal'));
+  if (draft) section.append(h('aside', { class: 'draft-banner' },
+    h('p', {}, 'You have an unsaved meal'), h('div', {},
+      button('Continue', () => route(draft.target.startsWith('new:') ? `/meal/new/${draft.target.slice(4)}` : `/meal/${draft.target.slice(5)}`), 'text-button'),
+      button('Discard', async () => {
+        if (await confirmSheet('Discard this meal?', 'Your unsaved changes will be removed.', 'Discard')) { await deleteMeta('draft'); await render(); }
+      }, 'text-button danger-text'))));
   let reminderHiddenUntil = 0;
   try { reminderHiddenUntil = Number(localStorage.getItem('backup-reminder-hidden-until')) || 0; } catch { /* Optional preference. */ }
   if (meals.length >= 5 && (!lastBackup || Date.now() - Date.parse(lastBackup) >= 14 * 86400000) && Date.now() >= reminderHiddenUntil) {
@@ -234,7 +259,7 @@ function dayView(date, meals) {
   if (!rows.length) section.append(empty('No meals yet', 'Add a meal for this day.'));
   else section.append(h('div', { class: 'meal-list' }, rows.map(meal => {
     const card = button('', () => route(`/meal/${meal.id}`), 'meal-card', { 'aria-label': `Edit ${mealName(meal)}` });
-    if (meal.photo) card.append(photo(meal.photo, mealName(meal), 'meal-photo'));
+    if (meal.photo) card.append(photo(meal.photo, mealName(meal), 'meal-photo', freshPhoto(meal.id, 'photo')));
     card.append(h('span', { class: 'meal-body' }, h('span', { class: 'meal-slot' }, capitalise(meal.slot)), h('span', { class: 'dish-name' }, mealName(meal)), h('span', { class: meal.stars ? 'stars' : 'muted small', 'aria-label': meal.stars ? `${meal.stars} out of 5 stars` : 'Not scored' }, starDisplay(meal.stars)), meal.comment ? h('span', { class: 'comment' }, meal.comment) : null));
     return card;
   })));
@@ -243,24 +268,35 @@ function dayView(date, meals) {
   section.append(dock(add));
   return section;
 }
-function mealEditor(date, existing, meals, currentView) {
-  let selectedPhoto = existing?.photo || null, thumb = existing?.thumb || null, stars = existing?.stars || 0;
+function mealEditor(date, existing, meals, currentView, draft) {
+  const originalDate = date;
+  const target = existing ? `edit:${existing.id}` : `new:${date}`;
+  const restored = draft?.target === target ? draft : null;
+  const values = restored || existing;
+  let selectedPhoto = values?.photo || null, thumb = values?.thumb || null, stars = values?.stars || 0;
+  let photoChanged = restored?.photoChanged || false;
+  if (restored) { date = restored.date; toast('Restored your unsaved changes'); }
   let processing = false, saving = false, photoRequest = 0;
   const now = new Date();
-  let slot = existing?.slot || (date === localDate() ? now.getHours() < 11 ? 'breakfast' : now.getHours() < 16 ? 'lunch' : 'dinner' : 'dinner');
-  const section = h('section', {}, header(existing ? 'Edit meal' : 'Add a meal', `/day/${date}`, shortDate(date)));
+  let slot = values?.slot || (date === localDate() ? now.getHours() < 11 ? 'breakfast' : now.getHours() < 16 ? 'lunch' : 'dinner' : 'dinner');
+  const section = h('section', {}, header(existing ? 'Edit meal' : 'Add a meal', `/day/${originalDate}`, validDate(date) ? shortDate(date) : 'Choose date'));
   const form = h('form', { id: 'meal-form' });
   const save = h('button', { type: 'submit', form: 'meal-form', class: 'button primary' }, 'Save');
   const photoArea = h('div', { class: 'photo-area' });
   const camera = h('input', { type: 'file', id: 'take-photo', accept: 'image/*', capture: 'environment', class: 'visually-hidden', tabindex: '-1', 'aria-label': 'Take photo', onchange: event => pickPhoto(event.target) });
   const picker = h('input', { type: 'file', id: 'choose-photo', accept: 'image/*', class: 'visually-hidden', tabindex: '-1', 'aria-label': 'Choose photo', onchange: event => pickPhoto(event.target) });
-  let previewURL;
+  let preview;
   function showPhoto() {
-    if (previewURL) { revoke(previewURL); previewURL = null; }
+    if (preview) { revoke(preview.src); preview = null; }
     photoArea.replaceChildren();
     if (selectedPhoto) {
-      previewURL = objectURL(selectedPhoto);
-      photoArea.append(h('img', { src: previewURL, alt: 'Meal photo preview', class: 'photo-preview' }), h('div', { class: 'photo-actions' }, button('Change', () => picker.click(), 'button secondary', { disabled: processing }), button('Remove', () => { photoRequest++; selectedPhoto = thumb = null; showPhoto(); updateSave(); }, 'button secondary danger-text', { disabled: processing })));
+      preview = photo(selectedPhoto, 'Meal photo preview', 'photo-preview', async () => {
+        if (existing && !photoChanged) return (await getMeal(existing.id))?.photo;
+        await flushDraft();
+        const fresh = await getMeta('draft');
+        return fresh?.target === target ? fresh.photo : selectedPhoto;
+      });
+      photoArea.append(preview, h('div', { class: 'photo-actions' }, button('Change', () => picker.click(), 'button secondary', { disabled: processing }), button('Remove', () => { photoRequest++; photoChanged = true; selectedPhoto = thumb = null; showPhoto(); updateSave(); scheduleDraft(); }, 'button secondary danger-text', { disabled: processing })));
     } else photoArea.append(h('div', { class: 'photo-placeholder' }, h('p', {}, 'Start with a photo'), h('span', { class: 'hint' }, 'Or just tell us what was on the plate')));
     if (!selectedPhoto) photoArea.append(h('div', { class: 'photo-actions' }, button('Take photo', () => camera.click(), 'button secondary', { disabled: processing }), button('Choose photo', () => picker.click(), 'button secondary', { disabled: processing })));
     if (processing) photoArea.append(h('p', { class: 'photo-status', role: 'status' }, 'Saving photo…'));
@@ -271,7 +307,7 @@ function mealEditor(date, existing, meals, currentView) {
     try {
       const result = await processPhoto(file);
       if (viewId !== currentView || request !== photoRequest) return;
-      selectedPhoto = result.photo; thumb = result.thumb;
+      selectedPhoto = result.photo; thumb = result.thumb; photoChanged = true; scheduleDraft();
     } finally {
       input.value = '';
       if (viewId === currentView && request === photoRequest) { processing = false; updateSave(); showPhoto(); }
@@ -282,11 +318,12 @@ function mealEditor(date, existing, meals, currentView) {
   for (const value of slots) segmented.append(button(capitalise(value), () => {
     slot = value;
     for (const child of segmented.children) child.setAttribute('aria-pressed', String(child.dataset.slot === slot));
+    scheduleDraft();
   }, 'segment', { 'data-slot': value, 'aria-pressed': String(slot === value) }));
   form.append(h('div', { class: 'field' }, h('span', { class: 'field-label' }, 'Meal'), segmented));
   const dateInput = h('input', { id: 'meal-date', type: 'date', value: date, required: '', min: '0001-01-01', max: '9999-12-31' });
   form.append(field('Date', dateControl(dateInput)));
-  const name = h('input', { id: 'meal-name', type: 'text', placeholder: 'e.g. Chicken curry', maxlength: '80', value: existing?.name || '', list: 'dish-names', autocomplete: 'off' });
+  const name = h('input', { id: 'meal-name', type: 'text', placeholder: 'e.g. Chicken curry', maxlength: '80', value: values?.name || '', list: 'dish-names', autocomplete: 'off' });
   form.append(field('Dish name', name), h('datalist', { id: 'dish-names' }, [...new Set(meals.map(meal => meal.name).filter(Boolean))].sort().map(value => h('option', { value }))));
   const scoreHint = h('p', { class: 'score-hint' }, scoreLabels[stars]);
   const scoreButtons = h('div', { class: 'score-buttons', role: 'group', 'aria-label': 'Score' });
@@ -294,10 +331,10 @@ function mealEditor(date, existing, meals, currentView) {
     for (const child of scoreButtons.children) { const value = Number(child.dataset.score); child.textContent = value <= stars ? '★' : '☆'; child.classList.toggle('selected', value <= stars); child.setAttribute('aria-pressed', String(value === stars)); }
     scoreHint.textContent = scoreLabels[stars];
   }
-  for (let value = 1; value <= 5; value++) scoreButtons.append(button('☆', () => { stars = stars === value ? 0 : value; refreshStars(); updateSave(); }, 'score-button', { 'aria-label': `${value} ${value === 1 ? 'star' : 'stars'}`, 'data-score': value }));
+  for (let value = 1; value <= 5; value++) scoreButtons.append(button('☆', () => { stars = stars === value ? 0 : value; refreshStars(); updateSave(); scheduleDraft(); }, 'score-button', { 'aria-label': `${value} ${value === 1 ? 'star' : 'stars'}`, 'data-score': value }));
   refreshStars();
   form.append(h('div', { class: 'field score-field' }, h('span', { class: 'field-label' }, 'How was it?'), scoreButtons, scoreHint));
-  const comment = h('textarea', { id: 'meal-comment', rows: '4', maxlength: '1000', placeholder: 'What did you think? e.g. Lovely sauce, a bit salty', value: existing?.comment || '' });
+  const comment = h('textarea', { id: 'meal-comment', rows: '4', maxlength: '1000', placeholder: 'What did you think? e.g. Lovely sauce, a bit salty', value: values?.comment || '' });
   form.append(field('Comment', comment));
   const saveHint = h('p', { class: 'hint save-hint', id: 'save-hint' }, 'Add a photo, a name or a score');
   save.setAttribute('aria-describedby', 'save-hint');
@@ -308,11 +345,40 @@ function mealEditor(date, existing, meals, currentView) {
   }
   const snapshot = () => JSON.stringify([dateInput.value, slot, name.value, stars, comment.value]);
   const initial = snapshot(), initialPhoto = selectedPhoto;
-  editorGuard = { dirty: () => processing || snapshot() !== initial || selectedPhoto !== initialPhoto, busy: () => saving };
-  form.addEventListener('input', updateSave);
+  let draftTimer, stopped = false, hasDraft = !!restored, pending = Promise.resolve();
+  const dirty = () => !!restored || processing || snapshot() !== initial || selectedPhoto !== initialPhoto;
+  function flushDraft() {
+    clearTimeout(draftTimer);
+    if (stopped) return pending;
+    if (!dirty()) {
+      if (hasDraft) { hasDraft = false; pending = deleteMeta('draft'); }
+      return pending;
+    }
+    // Photos are already inline bytes: backgrounding needs no Blob reads before
+    // opening the write transaction. IndexedDB orders these transactions;
+    // Save/Discard waits for the last one before clearing the draft.
+    const value = { target, date: dateInput.value, slot, name: name.value, stars, comment: comment.value, photo: selectedPhoto, thumb, photoChanged, savedAt: new Date().toISOString() };
+    hasDraft = true;
+    pending = setMeta('draft', value);
+    return pending;
+  }
+  function scheduleDraft() {
+    // Commit the first change before a quick reload can abort pagehide work;
+    // coalesce the rest of a typing burst, then flush its final state.
+    if (!draftTimer) flushDraft().catch(report);
+    clearTimeout(draftTimer);
+    draftTimer = setTimeout(() => { draftTimer = null; flushDraft().catch(report); }, 400);
+  }
+  async function clearDraft() {
+    stopped = true; clearTimeout(draftTimer);
+    await pending.catch(() => {});
+    if (hasDraft) { await deleteMeta('draft'); hasDraft = false; }
+  }
+  editorGuard = { dirty, busy: () => saving, flush: flushDraft, clear: clearDraft, dispose: () => { stopped = true; clearTimeout(draftTimer); } };
+  form.addEventListener('input', () => { updateSave(); scheduleDraft(); });
   const updateDate = () => {
     section.querySelector('.page-header p').textContent = validDate(dateInput.value) ? shortDate(dateInput.value) : 'Choose date';
-    updateSave();
+    updateSave(); scheduleDraft();
   };
   dateInput.addEventListener('input', updateDate);
   dateInput.addEventListener('change', updateDate);
@@ -324,13 +390,14 @@ function mealEditor(date, existing, meals, currentView) {
     try {
       const timestamp = new Date().toISOString();
       await saveMeal({ id: existing?.id || crypto.randomUUID(), date: dateInput.value, slot, name: name.value.trim(), stars, comment: comment.value, photo: selectedPhoto, thumb, createdAt: existing?.createdAt || timestamp, updatedAt: timestamp });
+      await clearDraft();
       if (!meals.length) requestPersistence();
       if (viewId === currentView) { editorGuard = null; suppressAddUntil = performance.now() + 450; returnToDay(dateInput.value); toast('Meal saved'); }
     } catch (error) { saving = false; updateSave(); save.textContent = 'Save'; report(error); }
   });
   section.append(form);
   if (existing) section.append(button('Delete meal', async () => {
-    if (await confirmSheet('Delete this meal?', 'This meal and its photo will be removed from this phone.', 'Delete meal')) { await deleteMeal(existing.id); editorGuard = null; returnToDay(existing.date); toast('Meal deleted'); }
+    if (await confirmSheet('Delete this meal?', 'This meal and its photo will be removed from this phone.', 'Delete meal')) { await deleteMeal(existing.id); await clearDraft(); editorGuard = null; returnToDay(existing.date); toast('Meal deleted'); }
   }, 'text-button danger-text delete-meal'));
   section.append(dock(h('div', { class: 'save-actions' }, saveHint, save)));
   return section;
@@ -399,7 +466,7 @@ function sendView(meals, currentView) {
       for (const meal of group.meals) {
         const check = h('input', { type: 'checkbox', checked: true, 'aria-label': `Include ${mealName(meal)}`, onchange: () => { check.checked ? selected.add(meal.id) : selected.delete(meal.id); prepare(); } });
         const row = h('label', { class: 'share-row' }, check);
-        row.append(meal.thumb ? photo(meal.thumb, '', 'share-thumb') : h('span', { class: 'share-thumb no-photo', 'aria-hidden': 'true' }));
+        row.append(meal.thumb ? photo(meal.thumb, '', 'share-thumb', freshPhoto(meal.id, 'thumb')) : h('span', { class: 'share-thumb no-photo', 'aria-hidden': 'true' }));
         row.append(h('span', { class: 'share-row-text' }, h('span', { class: 'small muted' }, `${shortDate(meal.date)} · ${capitalise(meal.slot)}`), h('strong', {}, mealName(meal)), h('span', { class: meal.stars ? 'stars small' : 'muted small' }, starDisplay(meal.stars)), meal.comment ? h('span', { class: 'small comment' }, meal.comment) : null));
         preview.append(row);
       }
@@ -460,23 +527,24 @@ function backupView(meals, lastBackup, currentView) {
 async function render() {
   const current = ++viewId;
   renderedPath = location.hash.slice(1) || '/'; renderedState = history.state || { diaryDepth: 0 };
-  editorGuard = null; shareControls.clear();
+  editorGuard?.flush().catch(report);
+  editorGuard?.dispose(); editorGuard = null; shareControls.clear();
   document.querySelector('#share-retry').hidden = true;
   const oldURLs = urls; urls = new Set();
   for (const url of oldURLs) URL.revokeObjectURL(url);
   const dialog = document.querySelector('#confirm-sheet'); if (dialog.open) dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
   try {
-    const [meals, lastBackup] = await Promise.all([allMeals(), getMeta('lastBackupAt')]);
+    const [meals, lastBackup, draft] = await Promise.all([allMeals().then(rows => Promise.all(rows.map(mealBytes))), getMeta('lastBackupAt'), getMeta('draft')]);
     if (current !== viewId) return;
     const path = location.hash.slice(1) || '/';
     let view;
     const day = /^\/day\/(\d{4}-\d{2}-\d{2})$/.exec(path);
     const add = /^\/meal\/new\/(\d{4}-\d{2}-\d{2})$/.exec(path);
     const edit = /^\/meal\/([0-9a-f-]+)$/i.exec(path);
-    if (path === '/') view = calendar(meals, lastBackup);
+    if (path === '/') view = calendar(meals, lastBackup, draft);
     else if (day && validDate(day[1])) view = dayView(day[1], meals);
-    else if (add && validDate(add[1])) view = mealEditor(add[1], null, meals, current);
-    else if (edit && meals.some(meal => meal.id === edit[1])) { const meal = meals.find(meal => meal.id === edit[1]); view = mealEditor(meal.date, meal, meals, current); }
+    else if (add && validDate(add[1])) view = mealEditor(add[1], null, meals, current, draft);
+    else if (edit && meals.some(meal => meal.id === edit[1])) { const meal = meals.find(meal => meal.id === edit[1]); view = mealEditor(meal.date, meal, meals, current, draft); }
     else if (path === '/send') view = sendView(meals, current);
     else if (path === '/backup') view = backupView(meals, lastBackup, current);
     else view = h('section', {}, header('This page is no longer here'), empty('Let’s go back to your meals', 'The meal may have been deleted.'), button('Back to calendar', () => route('/', true), 'button primary'));
@@ -501,13 +569,17 @@ function observeDock() {
 if (!location.hash || history.state?.diaryDepth == null) history.replaceState({ diaryDepth: 0 }, '', location.hash || '#/');
 window.addEventListener('popstate', historyChanged);
 window.addEventListener('hashchange', historyChanged);
+// Reload begins before pagehide; start the pending write while the document
+// can still commit it. No native warning or navigation cancellation is needed.
+window.addEventListener('beforeunload', () => { editorGuard?.flush().catch(report); });
 document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') editorGuard?.flush().catch(report);
   if (document.visibilityState === 'visible' && (location.hash === '#/' || !location.hash) && calendarDate !== localDate()) {
     if (month === monthRange(calendarDate)[0]) month = monthRange()[0];
     render();
   }
 });
-window.addEventListener('pagehide', () => { for (const url of urls) URL.revokeObjectURL(url); urls.clear(); });
+window.addEventListener('pagehide', () => { editorGuard?.flush().catch(report); for (const url of urls) URL.revokeObjectURL(url); urls.clear(); });
 window.addEventListener('pageshow', event => { if (event.persisted) render(); });
 render();
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js', { scope: './' }).catch(() => { /* The diary still works; offline installation will retry next visit. */ });
