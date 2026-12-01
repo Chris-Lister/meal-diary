@@ -1,5 +1,6 @@
+import { mealBatches } from './db.js';
 import { validDate, slots, localDate } from './dates.js';
-import { blobToDataURL, processPhoto, imageFromBlob } from './images.js';
+import { blobToDataURL, processPhoto, imageFromBlob, toBlob, mealBytes } from './images.js';
 const MAX_PHOTO = 8 * 1024 * 1024;
 const fields = ['id', 'date', 'slot', 'name', 'stars', 'comment', 'photo', 'thumb', 'createdAt', 'updatedAt'];
 const fail = () => { throw new Error('This is not a valid meals backup. No meals were changed.'); };
@@ -22,18 +23,18 @@ function decodePhoto(value) {
   if (type === 'webp' && !(binary.slice(0, 4) === 'RIFF' && binary.slice(8, 12) === 'WEBP')) fail();
   return new Blob([bytes], { type: `image/${type}` });
 }
-export async function makeBackup(meals) {
+export async function makeBackup(meals, isCurrent = () => true) {
   const prefix = JSON.stringify({ app: 'meal-diary', version: 1, exportedAt: new Date().toISOString() }).slice(0, -1) + ',"meals":[';
   const suffix = ']}';
   const overhead = new Blob([prefix, suffix]).size;
-  const parts = [];
+  const parts = [], date = localDate();
   let rows = [], size = overhead;
   const finish = () => {
-    parts.push(new Blob([prefix, ...rows.flatMap((row, i) => i ? [',', row] : [row]), suffix], { type: 'application/json' }));
+    parts.push(new File([prefix, ...rows.flatMap((row, i) => i ? [',', row] : [row]), suffix], `meals-backup-${date}.json`, { type: 'application/json' }));
     rows = []; size = overhead;
   };
-  for (const meal of meals) {
-    let photo = meal.photo;
+  async function append(meal) {
+    let photo = meal.photo ? toBlob(meal.photo) : null;
     // Older diaries may still contain larger photos. Bound those exports too,
     // without changing the stored meal or its thumbnail.
     if (photo) {
@@ -46,8 +47,20 @@ export async function makeBackup(meals) {
     if (overhead + bytes > 60 * 1024 * 1024) throw new Error('A meal is too large to back up. Please choose a smaller photo.');
     size += bytes + (rows.length ? 1 : 0); rows.push(row);
   }
-  if (rows.length || !parts.length) finish();
-  const date = localDate();
+  // Finish and release each batch before requesting the next cursor page.
+  // An optional array keeps the helper usable for standalone backup fixtures.
+  function* arrayBatches() {
+    for (let i = 0; i < meals.length; i += 120) yield meals.slice(i, i + 120);
+  }
+  for await (const batch of meals ? arrayBatches() : mealBatches()) {
+    for (let i = 0; i < batch.length; i++) {
+      if (!isCurrent()) return [];
+      await append(batch[i]);
+      batch[i] = null;
+    }
+    if (rows.length) finish();
+  }
+  if (!parts.length) finish();
   return parts.map((part, i) => new File([part], `meals-backup-${date}${parts.length > 1 ? `-part-${i + 1}-of-${parts.length}` : ''}.json`, { type: 'application/json' }));
 }
 export async function readBackup(file) {
@@ -80,5 +93,6 @@ export async function readBackup(file) {
       } else if (meal.thumb) fail();
     } catch { fail(); }
   }
+  for (let i = 0; i < validated.length; i++) validated[i] = await mealBytes(validated[i]);
   return validated;
 }

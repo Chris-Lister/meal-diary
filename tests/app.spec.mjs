@@ -930,7 +930,7 @@ test('calendar uses a later photo below the number and keeps all six rows above 
   }
 });
 
-test('picture permits three name lines and ten comment lines before ellipsis; text stays whole', async ({ page }) => {
+test('picture retains every name and comment line without ellipsis', async ({ page }) => {
   await start(page);
   const result = await page.evaluate(async () => {
     const { summaryImages, summaryText } = await import('./share.js');
@@ -948,8 +948,8 @@ test('picture permits three name lines and ten comment lines before ellipsis; te
   expect(result.exact.filter(v => v.text.startsWith('Name')).map(v => v.text)).toEqual(['Name one', 'Name two', 'Name three']);
   expect(result.exact.filter(v => v.text.startsWith('Comment'))).toHaveLength(10);
   expect(result.exact.some(v => v.text.endsWith('…'))).toBe(false);
-  expect(result.overflow.filter(v => v.text.startsWith('Name')).at(-1).text).toBe('Name three…');
-  expect(result.overflow.filter(v => v.text.startsWith('Comment')).at(-1).text).toBe('Comment 10…');
+  expect(result.overflow.filter(v => v.text.startsWith('Name')).at(-1).text).toBe('Name four');
+  expect(result.overflow.filter(v => v.text.startsWith('Comment')).at(-1).text).toBe('Comment eleven');
   expect(result.text).toContain('Name four'); expect(result.text).toContain('Comment eleven');
 });
 
@@ -995,4 +995,436 @@ test('enabled text meets AA contrast and fixed bars are opaque in both themes', 
       }
     }
   }
+});
+
+async function photosDecode(page) {
+  await expect(page.locator('img').first()).toBeVisible();
+  await expect.poll(() => page.locator('img').evaluateAll(images => images.length > 0 && images.every(img => img.complete && img.naturalWidth > 0))).toBe(true);
+}
+async function draftValue(page) {
+  return page.evaluate(async () => (await import('./db.js')).getMeta('draft'));
+}
+
+test('photo regression: add, move, reopen, reload and edit 15 times', async ({ page, context }, testInfo) => {
+  test.setTimeout(240000);
+  const photo = await fixture(context, `repeat-${testInfo.project.name}`);
+  await start(page);
+  for (let i = 0; i < 15; i++) {
+    await addMeal(page, { date: '2026-11-30', name: `Photo regression ${i}`, photo });
+    await photosDecode(page);
+    await page.getByRole('button', { name: `Edit Photo regression ${i}`, exact: true }).click();
+    await photosDecode(page);
+    await page.getByLabel('Date', { exact: true }).fill('2026-12-01');
+    await page.getByLabel('Dish name', { exact: true }).fill(`Moved photo regression ${i}`);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.locator('.meal-card').last()).toBeVisible(); await photosDecode(page);
+    await page.getByRole('button', { name: `Edit Moved photo regression ${i}`, exact: true }).click();
+    await photosDecode(page);
+    await page.reload(); await photosDecode(page);
+    await page.getByLabel('Comment', { exact: true }).fill(`Comment ${i}`);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.locator('.meal-card').last()).toBeVisible(); await photosDecode(page);
+  }
+  expect(await page.evaluate(async () => (await (await import('./db.js')).allMeals()).every(meal => [meal.photo, meal.thumb].every(image => image.bytes instanceof ArrayBuffer && image.type === 'image/jpeg')))).toBe(true);
+});
+
+test('v2 IndexedDB Blob records display, export unchanged and edit into inline bytes', async ({ page }) => {
+  await start(page);
+  const original = await page.evaluate(async () => {
+    const { openDB } = await import('./db.js');
+    const { canvasBlob, processPhoto, toBlob, blobToDataURL } = await import('./images.js');
+    const canvas = document.createElement('canvas'); canvas.width = 600; canvas.height = 420;
+    const ctx = canvas.getContext('2d'); ctx.fillStyle = '#875432'; ctx.fillRect(0, 0, 600, 420);
+    const images = await processPhoto(await canvasBlob(canvas, .8));
+    const timestamp = new Date().toISOString(), id = crypto.randomUUID();
+    const photo = toBlob(images.photo), thumb = toBlob(images.thumb);
+    const db = await openDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('meals', 'readwrite');
+      tx.objectStore('meals').put({ id, date: '2026-11-30', slot: 'dinner', name: 'Legacy meal', stars: 4, comment: 'Original', photo, thumb, createdAt: timestamp, updatedAt: timestamp });
+      tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+    });
+    return { id, photo: await blobToDataURL(photo), thumb: await blobToDataURL(thumb), timestamp };
+  });
+  await page.goto('./#/day/2026-11-30'); await photosDecode(page);
+  const before = JSON.parse((await exported(page)).toString());
+  expect(before.version).toBe(1); expect(before.meals[0].photo).toBe(original.photo); expect(before.meals[0].thumb).toBe(original.thumb);
+  expect(await page.evaluate(async () => {
+    const { getMeal, openDB } = await import('./db.js');
+    const meal = (await (await import('./db.js')).allMeals())[0];
+    const db = await openDB();
+    return { version: db.version, stores: [...db.objectStoreNames], blob: (await getMeal(meal.id)).photo instanceof Blob };
+  })).toEqual({ version: 1, stores: ['meals', 'meta'], blob: true });
+  await page.goto(`./#/meal/${original.id}`); await photosDecode(page);
+  await page.getByLabel('Comment', { exact: true }).fill('Edited legacy feedback');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.locator('.meal-card')).toBeVisible(); await photosDecode(page);
+  await page.reload(); await photosDecode(page);
+  const after = JSON.parse((await exported(page)).toString());
+  expect(after.meals[0]).toMatchObject({ id: original.id, photo: original.photo, thumb: original.thumb, comment: 'Edited legacy feedback', createdAt: original.timestamp });
+  expect(await page.evaluate(async id => {
+    const row = await (await import('./db.js')).getMeal(id);
+    return [row.photo, row.thumb].every(value => value.bytes instanceof ArrayBuffer && !(value instanceof Blob));
+  }, original.id)).toBe(true);
+  await page.getByLabel('Import backup', { exact: true }).setInputFiles({ name: 'legacy.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ ...before, meals: [{ ...before.meals[0], id: crypto.randomUUID() }] })) });
+  await expect(page.locator('.import-summary')).toHaveText('Added 1 meals, updated 0, skipped 0');
+  expect(await page.evaluate(async () => (await (await import('./db.js')).allMeals()).every(row => row.photo.bytes instanceof ArrayBuffer && row.thumb.bytes instanceof ArrayBuffer))).toBe(true);
+});
+
+test('photo error re-reads once and then replaces a failed image with a neutral placeholder', async ({ page, context }, testInfo) => {
+  const photo = await fixture(context, `retry-${testInfo.project.name}`);
+  await start(page); await addMeal(page, { date: '2026-11-30', name: 'Retry photo', photo });
+  await photosDecode(page);
+  const img = page.locator('.meal-photo'); const oldURL = await img.getAttribute('src');
+  await page.evaluate(async () => {
+    const { allMeals, saveMeal } = await import('./db.js');
+    const { canvasBlob, processPhoto } = await import('./images.js');
+    const canvas = document.createElement('canvas'); canvas.width = 200; canvas.height = 100;
+    await saveMeal({ ...(await allMeals())[0], ...await processPhoto(await canvasBlob(canvas, .8)) });
+  });
+  await img.dispatchEvent('error');
+  await expect.poll(() => img.getAttribute('src')).not.toBe(oldURL);
+  await photosDecode(page);
+  expect(await img.evaluate(image => image.naturalWidth)).toBe(200);
+  await img.dispatchEvent('error');
+  await expect(page.getByRole('img', { name: 'Photo unavailable' })).toBeVisible();
+  await expect(page.locator('img')).toHaveCount(0);
+});
+
+test('new meal draft reload restores photo, date, slot, name, stars and comment; Save clears it', async ({ page, context }, testInfo) => {
+  const photo = await fixture(context, `recover-${testInfo.project.name}`);
+  await start(page); await page.goto('./#/meal/new/2026-11-30');
+  await page.locator('#choose-photo').setInputFiles(photo); await photosDecode(page);
+  await page.getByLabel('Dish name', { exact: true }).fill('Unsaved dinner');
+  await page.getByLabel('Date', { exact: true }).fill('2026-12-01');
+  await page.getByRole('button', { name: 'Lunch', exact: true }).click();
+  await page.getByRole('button', { name: '4 stars', exact: true }).click();
+  await page.getByLabel('Comment', { exact: true }).fill('Remember this sauce');
+  await expect.poll(async () => (await draftValue(page))?.comment).toBe('Remember this sauce');
+  expect(await page.evaluate(async () => {
+    const draft = await (await import('./db.js')).getMeta('draft');
+    return draft.target === 'new:2026-11-30' && draft.photoChanged && [draft.photo, draft.thumb].every(value => value.bytes instanceof ArrayBuffer);
+  })).toBe(true);
+  await page.reload();
+  await expect(page.getByLabel('Dish name', { exact: true })).toHaveValue('Unsaved dinner');
+  await expect(page.getByLabel('Date', { exact: true })).toHaveValue('2026-12-01');
+  await expect(page.getByRole('button', { name: 'Lunch', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: '4 stars', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByLabel('Comment', { exact: true })).toHaveValue('Remember this sauce');
+  await expect(page.locator('#toast')).toHaveText('Restored your unsaved changes'); await photosDecode(page);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Edit Unsaved dinner' })).toBeVisible();
+  expect(await draftValue(page)).toBeUndefined();
+  await page.reload(); expect(await draftValue(page)).toBeUndefined(); await photosDecode(page);
+});
+
+test('edit draft survives immediate reload and reload of its discard sheet', async ({ page, context }, testInfo) => {
+  const photo = await fixture(context, `edit-recover-${testInfo.project.name}`);
+  await start(page); await addMeal(page, { date: '2026-11-30', name: 'Saved dinner', photo, comment: 'Saved feedback' });
+  await page.getByRole('button', { name: 'Edit Saved dinner' }).click();
+  await page.getByLabel('Dish name', { exact: true }).fill('Unsaved name');
+  await page.getByLabel('Comment', { exact: true }).fill('Unsaved edit');
+  // Exercise reload before the 400 ms debounce, without waiting for meta.
+  await page.reload();
+  await expect(page.getByLabel('Comment', { exact: true })).toHaveValue('Unsaved edit'); await photosDecode(page);
+  await page.getByRole('button', { name: '‹ Back', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.reload();
+  await expect(page.getByLabel('Comment', { exact: true })).toHaveValue('Unsaved edit');
+  await expect(page.getByRole('dialog')).not.toBeVisible();
+  await page.getByRole('button', { name: '‹ Back', exact: true }).click();
+  await page.getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Edit Saved dinner' })).toBeVisible();
+  expect(await draftValue(page)).toBeUndefined();
+  await page.getByRole('button', { name: 'Edit Saved dinner' }).click();
+  await expect(page.getByLabel('Comment', { exact: true })).toHaveValue('Saved feedback'); await photosDecode(page);
+});
+
+test('background flush and month banner Continue / Discard recover or remove the draft', async ({ page }) => {
+  await start(page); await page.goto('./#/meal/new/2026-11-30');
+  await page.getByLabel('Dish name', { exact: true }).fill('Background draft');
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect.poll(async () => (await draftValue(page))?.name).toBe('Background draft');
+  await page.goto('./?launch=1#/'); await expect(page.locator('.draft-banner')).toContainText('You have an unsaved meal');
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(page.getByLabel('Dish name', { exact: true })).toHaveValue('Background draft');
+  await expect(page.locator('#toast')).toHaveText('Restored your unsaved changes');
+  await page.goto('./?launch=2#/');
+  await page.locator('.draft-banner').getByRole('button', { name: 'Discard', exact: true }).click();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  expect((await draftValue(page)).name).toBe('Background draft');
+  await page.locator('.draft-banner').getByRole('button', { name: 'Discard', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Discard', exact: true }).click();
+  await expect(page.locator('.draft-banner')).toHaveCount(0); expect(await draftValue(page)).toBeUndefined();
+  await page.reload(); await expect(page.locator('.draft-banner')).toHaveCount(0);
+});
+
+test('draft restoration and cleanup stay with their editor target', async ({ page }) => {
+  await start(page); await addMeal(page, { date: '2026-11-30', name: 'Existing meal', comment: 'Saved comment' });
+  const id = await page.evaluate(async () => (await (await import('./db.js')).allMeals())[0].id);
+  await page.goto('./#/meal/new/2026-12-01');
+  await page.getByLabel('Dish name', { exact: true }).fill('Different unsaved meal');
+  await expect.poll(async () => (await draftValue(page))?.name).toBe('Different unsaved meal');
+  await page.goto(`./?launch=other#/meal/${id}`);
+  await expect(page.getByLabel('Dish name', { exact: true })).toHaveValue('Existing meal');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Edit Existing meal' })).toBeVisible();
+  expect((await draftValue(page)).target).toBe('new:2026-12-01');
+  await page.goto('./#/');
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  await expect(page.getByLabel('Dish name', { exact: true })).toHaveValue('Different unsaved meal');
+});
+
+test('full long comments are drawn and all summary pictures fit 1080 by 8000', async ({ page }) => {
+  await start(page);
+  const result = await page.evaluate(async () => {
+    const { summaryImages } = await import('./share.js');
+    const { imageFromBlob } = await import('./images.js');
+    const captures = [], original = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y) { captures.push({ text, x, y, height: this.canvas.height }); return original.call(this, text, x, y); };
+    const date = '2026-11-30';
+    const meal = { date, createdAt: new Date().toISOString(), name: 'Long name '.repeat(8), slot: 'dinner', stars: 4, comment: 'Long feedback line. '.repeat(45) + ' END_OF_COMMENT' };
+    try {
+      const ordinary = await summaryImages(Array.from({ length: 11 }, (_, i) => ({ ...meal, name: `Meal ${i}` })), date, date, '');
+      const tall = await summaryImages(Array.from({ length: 3 }, (_, i) => ({ ...meal, comment: 'Line\n'.repeat(190) + `END_${i}` })), date, date, '');
+      const giant = await summaryImages([{ ...meal, comment: '\n'.repeat(900) + 'LAST_LINE' }], date, date, '');
+      const sizes = [];
+      for (const file of [...ordinary, ...tall, ...giant]) { const image = await imageFromBlob(file); sizes.push([image.naturalWidth, image.naturalHeight]); }
+      return { captures, sizes, ordinary: ordinary.length, tall: tall.length, giant: giant.length };
+    } finally { CanvasRenderingContext2D.prototype.fillText = original; }
+  });
+  expect(result.captures.filter(v => v.text.includes('END_OF_COMMENT'))).toHaveLength(11);
+  for (const ending of ['END_0', 'END_1', 'END_2', 'LAST_LINE']) expect(result.captures.some(v => v.text.includes(ending))).toBe(true);
+  expect(result.captures.every(v => v.y + 31 <= v.height && !v.text.includes('…'))).toBe(true);
+  expect(result.sizes.every(([width, height]) => width === 1080 && height <= 8000)).toBe(true);
+  expect(result.ordinary).toBe(2); expect(result.tall).toBe(3); expect(result.giant).toBeGreaterThan(1);
+});
+
+const discardedDraftText = 'Your unsaved changes were older than the saved meal, so they were discarded';
+
+test('a newer import clears an edit draft and reopening keeps imported fields and photos', async ({ page }) => {
+  await start(page);
+  const saved = await page.evaluate(async () => {
+    const { saveMeal } = await import('./db.js');
+    const { canvasBlob, processPhoto } = await import('./images.js');
+    const { makeBackup } = await import('./backup.js');
+    const canvas = document.createElement('canvas'); canvas.width = 48; canvas.height = 32;
+    const ctx = canvas.getContext('2d'); ctx.fillStyle = '#aa3311'; ctx.fillRect(0, 0, 48, 32);
+    const original = { id: crypto.randomUUID(), date: '2026-11-30', slot: 'dinner', name: 'Original', stars: 2, comment: 'Old comment', ...await processPhoto(await canvasBlob(canvas, .8)), createdAt: '2026-11-01T12:00:00.000Z', updatedAt: '2026-11-01T12:00:00.000Z' };
+    await saveMeal(original);
+    ctx.fillStyle = '#2266cc'; ctx.fillRect(0, 0, 48, 32);
+    const newer = { ...original, date: '2026-12-01', slot: 'lunch', name: 'Imported lunch', stars: 5, comment: 'New imported comment', ...await processPhoto(await canvasBlob(canvas, .8)), updatedAt: '2026-11-02T12:00:00.000Z' };
+    const [file] = await makeBackup([newer]);
+    return { id: original.id, base: original.updatedAt, backup: await file.text() };
+  });
+  await page.goto(`./#/meal/${saved.id}`);
+  await page.getByLabel('Dish name', { exact: true }).fill('Stale draft');
+  await page.getByLabel('Comment', { exact: true }).fill('Stale comment');
+  await page.getByLabel('Date', { exact: true }).fill('2026-11-29');
+  await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  await expect.poll(async () => (await draftValue(page))?.photoChanged).toBe(true);
+  expect((await draftValue(page)).baseUpdatedAt).toBe(saved.base);
+  await page.goto('./?relaunch=import#/');
+  await expect(page.locator('.draft-banner')).toBeVisible();
+  await page.getByRole('button', { name: 'Backup', exact: true }).click();
+  await page.getByLabel('Import backup', { exact: true }).setInputFiles({ name: 'newer.json', mimeType: 'application/json', buffer: Buffer.from(saved.backup) });
+  await expect(page.locator('.import-summary')).toHaveText('Added 0 meals, updated 1, skipped 0');
+  await expect(page.locator('#toast')).toHaveText(discardedDraftText);
+  expect(await draftValue(page)).toBeUndefined();
+  await page.goto(`./#/meal/${saved.id}`);
+  await expect(page.getByLabel('Dish name', { exact: true })).toHaveValue('Imported lunch');
+  await expect(page.getByLabel('Date', { exact: true })).toHaveValue('2026-12-01');
+  await expect(page.getByLabel('Comment', { exact: true })).toHaveValue('New imported comment');
+  await expect(page.getByRole('button', { name: 'Lunch', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: '5 stars', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await photosDecode(page);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Edit Imported lunch' })).toBeVisible();
+  const result = JSON.parse((await exported(page)).toString()).meals[0];
+  const imported = JSON.parse(saved.backup).meals[0];
+  expect(result).toEqual({ ...imported, updatedAt: result.updatedAt });
+});
+
+test('stale or deleted edit drafts are discarded before restoring, including pre-versioned drafts', async ({ page }) => {
+  await start(page);
+  const [meal] = await seedRows(page, 1, '2026-11-30');
+  for (const change of ['updated', 'unversioned', 'deleted']) {
+    await page.evaluate(async ({ meal, change }) => {
+      const { setMeta, saveMeal, openDB } = await import('./db.js');
+      await saveMeal(meal);
+      await setMeta('draft', { ...meal, target: `edit:${meal.id}`, baseUpdatedAt: change === 'unversioned' ? undefined : meal.updatedAt, name: 'Stale unsaved name' });
+      const db = await openDB();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction('meals', 'readwrite'), store = tx.objectStore('meals');
+        if (change === 'deleted') store.delete(meal.id);
+        else if (change === 'updated') store.put({ ...meal, name: 'Changed elsewhere', updatedAt: new Date(Date.parse(meal.updatedAt) + 1000).toISOString() });
+        tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+      });
+    }, { meal, change });
+    await page.goto(`./?change=${change}#/meal/${meal.id}`);
+    await expect(page.locator('#toast')).toHaveText(discardedDraftText);
+    expect(await draftValue(page)).toBeUndefined();
+    if (change === 'deleted') await expect(page.getByRole('heading', { name: 'This page is no longer here' })).toBeVisible();
+    else await expect(page.getByLabel('Dish name', { exact: true })).toHaveValue(change === 'updated' ? 'Changed elsewhere' : meal.name);
+  }
+});
+
+test('saving an open edit refuses a changed or deleted base record', async ({ page }) => {
+  await start(page);
+  const [meal] = await seedRows(page, 1, '2026-11-30');
+  for (const change of ['updated', 'deleted']) {
+    await page.evaluate(async meal => (await import('./db.js')).saveMeal(meal), meal);
+    await page.goto(`./?save=${change}#/meal/${meal.id}`);
+    await page.getByLabel('Dish name', { exact: true }).fill('Unsaved overwrite');
+    await expect.poll(async () => (await draftValue(page))?.name).toBe('Unsaved overwrite');
+    await page.evaluate(async ({ meal, change }) => {
+      const { saveMeal, deleteMeal } = await import('./db.js');
+      if (change === 'deleted') await deleteMeal(meal.id);
+      else await saveMeal({ ...meal, name: 'New saved version', updatedAt: new Date(Date.parse(meal.updatedAt) + 1000).toISOString() });
+    }, { meal, change });
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(page.locator('#toast')).toHaveText(discardedDraftText);
+    expect(await draftValue(page)).toBeUndefined();
+    const stored = await page.evaluate(async id => (await import('./db.js')).getMeal(id), meal.id);
+    if (change === 'deleted') expect(stored).toBeUndefined();
+    else {
+      expect(stored.name).toBe('New saved version');
+      await expect(page.getByLabel('Dish name', { exact: true })).toHaveValue('New saved version');
+    }
+  }
+});
+
+test('import and deletion clear only affected edit drafts and preserve new meal drafts', async ({ page }) => {
+  await start(page);
+  const result = await page.evaluate(async () => {
+    const { setMeta, getMeta, saveMeal, mergeMeals, deleteMeal, deleteAll } = await import('./db.js');
+    const timestamp = '2026-11-01T12:00:00.000Z';
+    const row = { id: crypto.randomUUID(), date: '2026-11-30', slot: 'dinner', name: 'Saved', stars: 3, comment: '', photo: null, thumb: null, createdAt: timestamp, updatedAt: timestamp };
+    const draft = { ...row, target: `edit:${row.id}`, baseUpdatedAt: timestamp };
+    await saveMeal(row); await setMeta('draft', draft);
+    await mergeMeals([row]); const skipped = await getMeta('draft');
+    await deleteMeal(crypto.randomUUID()); const unrelated = await getMeta('draft');
+    await deleteMeal(row.id); const deleted = await getMeta('draft');
+    await saveMeal(row); await setMeta('draft', draft); await deleteAll(); const cleared = await getMeta('draft');
+    const fresh = { target: 'new:2026-11-30', name: 'New unsaved meal' };
+    await setMeta('draft', fresh); await mergeMeals([row]); const importedNew = await getMeta('draft');
+    await deleteMeal(row.id); const deletedNew = await getMeta('draft');
+    await deleteAll(); const clearedNew = await getMeta('draft');
+    return { skipped, unrelated, deleted, cleared, importedNew, deletedNew, clearedNew, draft, fresh };
+  });
+  expect(result.skipped).toEqual(result.draft); expect(result.unrelated).toEqual(result.draft);
+  expect(result.deleted).toBeUndefined(); expect(result.cleared).toBeUndefined();
+  for (const draft of [result.importedNew, result.deletedNew, result.clearedNew]) expect(draft).toEqual(result.fresh);
+});
+
+test('400 legacy meals use scoped image reads and export in valid cursor batches', async ({ page }) => {
+  test.setTimeout(120000);
+  await start(page);
+  const seeded = await page.evaluate(async () => {
+    const { openDB } = await import('./db.js');
+    const { canvasBlob } = await import('./images.js');
+    const { localDate, addDays } = await import('./dates.js');
+    const canvas = document.createElement('canvas'); canvas.width = 120; canvas.height = 80;
+    const photo = await canvasBlob(canvas, .8);
+    canvas.width = canvas.height = 360; const thumb = await canvasBlob(canvas, .72);
+    const today = localDate(), timestamp = new Date().toISOString();
+    const rows = Array.from({ length: 400 }, (_, i) => ({ id: crypto.randomUUID(), date: addDays(today, -Math.floor(i * 548 / 400)), slot: 'dinner', name: `Recent dish ${i}`, stars: 4, comment: '', photo, thumb, createdAt: timestamp, updatedAt: timestamp }));
+    const db = await openDB();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction('meals', 'readwrite');
+      for (const row of rows) tx.objectStore('meals').put(row);
+      tx.oncomplete = resolve; tx.onerror = () => reject(tx.error);
+    });
+    return { dates: rows.map(row => row.date), photoSize: photo.size, thumbSize: thumb.size, today };
+  });
+  expect(seeded.photoSize).not.toBe(seeded.thumbSize);
+  await page.addInitScript(() => {
+    window.__reads = { cursors: [], getAll: 0, blobs: [], active: 0, maxActive: 0, counts: 0 };
+    for (const prototype of [IDBObjectStore.prototype, IDBIndex.prototype]) {
+      const openCursor = prototype.openCursor, getAll = prototype.getAll, count = prototype.count;
+      prototype.openCursor = function (...args) {
+        const request = openCursor.apply(this, args);
+        if ((this.objectStore?.name || this.name) === 'meals') {
+          const entry = { index: this.objectStore ? this.name : null, first: args[0]?.lower, last: args[0]?.upper, dates: [] };
+          window.__reads.cursors.push(entry);
+          request.addEventListener('success', () => { if (request.result) entry.dates.push(request.result.value.date); });
+        }
+        return request;
+      };
+      prototype.getAll = function (...args) { if ((this.objectStore?.name || this.name) === 'meals') window.__reads.getAll++; return getAll.apply(this, args); };
+      prototype.count = function (...args) { window.__reads.counts++; return count.apply(this, args); };
+    }
+    const arrayBuffer = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = async function () {
+      const stats = window.__reads; stats.blobs.push(this.size); stats.active++; stats.maxActive = Math.max(stats.maxActive, stats.active);
+      try { return await arrayBuffer.call(this); } finally { stats.active--; }
+    };
+  });
+  async function checkMonth() {
+    await expect(page.locator('.day-cell')).toHaveCount(42);
+    await photosDecode(page);
+    const dates = await page.locator('.day-cell').evaluateAll(cells => cells.map(cell => cell.dataset.date));
+    const reads = await page.evaluate(() => window.__reads);
+    const expected = seeded.dates.filter(date => date >= dates[0] && date <= dates[41]).sort();
+    const cursor = reads.cursors.at(-1);
+    expect(cursor).toEqual({ index: 'date', first: dates[0], last: dates[41], dates: expected });
+    expect(expected.length).toBeLessThan(40);
+    expect(reads.getAll).toBe(0); expect(reads.counts).toBeGreaterThan(0);
+    expect(reads.blobs.length).toBeGreaterThan(0);
+    expect(reads.blobs.every(size => size === seeded.thumbSize)).toBe(true);
+    expect(reads.maxActive).toBe(1);
+  }
+  await page.reload(); await checkMonth();
+  const oldHeading = await page.locator('h1').textContent();
+  await page.getByRole('button', { name: 'Previous month' }).click();
+  await expect(page.locator('h1')).not.toHaveText(oldHeading); await checkMonth();
+  await page.goto(`./?scope=day#/day/${seeded.today}`);
+  await expect(page.locator('.meal-card')).toHaveCount(1); await photosDecode(page);
+  let reads = await page.evaluate(() => window.__reads);
+  expect(reads.cursors).toEqual([{ index: 'date', first: seeded.today, last: seeded.today, dates: [seeded.today] }]);
+  expect(reads.blobs).toEqual([seeded.photoSize, seeded.thumbSize]);
+  await page.goto('./?scope=send#/send');
+  await expect(page.getByRole('button', { name: 'Share as picture', exact: true })).toBeEnabled();
+  reads = await page.evaluate(() => window.__reads);
+  expect(reads.cursors).toHaveLength(1); expect(reads.cursors[0].index).toBe('date');
+  expect(reads.cursors[0].dates.every(date => date >= weekRange(seeded.today)[0] && date <= weekRange(seeded.today)[1])).toBe(true);
+  expect(reads.blobs.every(size => size === seeded.thumbSize)).toBe(true);
+  await page.getByRole('button', { name: 'Last week', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Last week', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('button', { name: 'Share as picture', exact: true })).toBeEnabled();
+  reads = await page.evaluate(() => window.__reads);
+  expect(reads.cursors).toHaveLength(2);
+  expect(reads.cursors[1].dates.every(date => date >= weekRange(seeded.today, -1)[0] && date <= weekRange(seeded.today, -1)[1])).toBe(true);
+  expect(reads.blobs.every(size => size === seeded.thumbSize)).toBe(true);
+  await page.goto(`./?scope=names#/meal/new/${seeded.today}`);
+  await expect(page.locator('#dish-names option')).toHaveCount(200);
+  reads = await page.evaluate(() => window.__reads);
+  expect(reads.blobs).toEqual([]); expect(reads.getAll).toBe(0);
+  expect(reads.cursors[0].dates).toHaveLength(200);
+  await page.goto('./?scope=backup#/backup');
+  await expect(page.getByRole('button', { name: 'Export backup', exact: true })).toBeEnabled();
+  reads = await page.evaluate(() => window.__reads);
+  expect(reads.getAll).toBe(0); expect(reads.counts).toBe(1);
+  expect(reads.cursors.map(cursor => cursor.dates.length)).toEqual([120, 120, 120, 40]);
+  expect(reads.cursors.every(cursor => cursor.index === null)).toBe(true);
+  await page.getByRole('button', { name: 'Export backup', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => window.__shares.length)).toBe(1);
+  const files = await page.evaluate(() => window.__shares[0].files);
+  expect(files).toHaveLength(4);
+  const ids = new Set();
+  for (const [i, file] of files.entries()) {
+    expect(file.name).toBe(`meals-backup-${seeded.today}-part-${i + 1}-of-4.json`);
+    const data = JSON.parse(Buffer.from(file.base64, 'base64').toString());
+    expect(data.version).toBe(1); expect(data.meals).toHaveLength(i === 3 ? 40 : 120);
+    for (const row of data.meals) { ids.add(row.id); expect(row.photo).toMatch(/^data:image\/jpeg;base64,/); expect(row.thumb).toMatch(/^data:image\/jpeg;base64,/); }
+    const count = await page.evaluate(async file => {
+      const { readBackup } = await import('./backup.js');
+      return (await readBackup(new File([Uint8Array.from(atob(file.base64), char => char.charCodeAt(0))], file.name, { type: file.type }))).length;
+    }, file);
+    expect(count).toBe(data.meals.length);
+  }
+  expect(ids.size).toBe(400);
 });

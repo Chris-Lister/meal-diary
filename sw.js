@@ -1,4 +1,4 @@
-const CACHE = 'meals-v2-2';
+const CACHE = 'meals-v3-2';
 const SHELL = ['./', './index.html', './styles.css', './app.js', './dates.js', './db.js', './images.js', './backup.js', './share.js', './manifest.webmanifest', './icons/icon.svg', './icons/icon-180.png', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png'];
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));

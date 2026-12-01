@@ -1,3 +1,10 @@
+// v1/v2 used IndexedDB Blob files. New writes use inline bytes so WebKit cannot
+// invalidate a photo when its old record is replaced. Keep both readable.
+export const toBlob = value => value instanceof Blob ? value : new Blob([value.bytes], { type: value.type });
+export const imageBytes = async value => value == null ? null : value instanceof Blob ? { bytes: await value.arrayBuffer(), type: value.type } : value;
+export async function mealBytes(meal) {
+  return { ...meal, photo: await imageBytes(meal.photo), thumb: await imageBytes(meal.thumb) };
+}
 export function loadImage(source) {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -7,7 +14,7 @@ export function loadImage(source) {
   });
 }
 export async function imageFromBlob(blob) {
-  const url = URL.createObjectURL(blob);
+  const url = URL.createObjectURL(toBlob(await imageBytes(blob)));
   try { return await loadImage(url); }
   finally { URL.revokeObjectURL(url); }
 }
@@ -31,10 +38,10 @@ export async function processPhoto(file) {
   ctx.drawImage(image, (image.naturalWidth - edge) / 2, (image.naturalHeight - edge) / 2, edge, edge, 0, 0, 360, 360);
   const thumb = await canvasBlob(canvas, 0.72);
   canvas.width = canvas.height = 0;
-  return { photo, thumb };
+  return { photo: await imageBytes(photo), thumb: await imageBytes(thumb) };
 }
 export const blobToDataURL = blob => new Promise((resolve, reject) => {
-  const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = () => reject(reader.error); reader.readAsDataURL(blob);
+  const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = () => reject(reader.error); reader.readAsDataURL(toBlob(blob));
 });
 export function downloadFile(file) {
   const url = URL.createObjectURL(file);
