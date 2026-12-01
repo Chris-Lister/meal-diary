@@ -98,8 +98,8 @@ export async function summaryImages(meals, from, to, note) {
       }
       ctx.save(); ctx.beginPath(); ctx.roundRect(72, y + 24, 220, 220, 12); ctx.clip();
       ctx.fillStyle = '#F2F2F7'; ctx.fillRect(72, y + 24, 220, 220);
-      if (meal.thumb || meal.photo) {
-        const image = await imageFromBlob(meal.thumb || meal.photo);
+      if (meal.thumb) {
+        const image = await imageFromBlob(meal.thumb);
         const edge = Math.min(image.naturalWidth, image.naturalHeight);
         ctx.drawImage(image, (image.naturalWidth - edge) / 2, (image.naturalHeight - edge) / 2, edge, edge, 72, y + 24, 220, 220);
       }
